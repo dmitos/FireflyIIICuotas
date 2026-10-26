@@ -9,14 +9,14 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 
-from . import config, cuotas, db, security
+from . import config, cuotas, db, proyeccion, security
 from .firefly import Firefly, FireflyError, normalizar_url
 
 BASE = Path(__file__).parent
@@ -291,6 +291,11 @@ def logout(user: dict = Depends(usuario_csrf)):
 @app.get("/compras")
 def pagina_compras(request: Request, user: dict = Depends(usuario_actual)):
     return render(request, "compras.html", user, vinculado=bool(user["token_enc"]))
+
+
+@app.get("/proyeccion")
+def pagina_proyeccion(request: Request, user: dict = Depends(usuario_actual)):
+    return render(request, "proyeccion.html", user)
 
 
 @app.get("/ajustes")
@@ -590,6 +595,24 @@ def listar_compras(user: dict = Depends(usuario_actual)):
         for k in compras
         if k["batch_id"] in por_compra  # una carga que falló del todo no se lista
     ]}
+
+
+@app.get("/api/proyeccion")
+def api_proyeccion(
+    meses: int = Query(6, ge=1, le=24),
+    desde: date | None = None,
+    user: dict = Depends(usuario_actual),
+):
+    """Cuotas que vencen desde `desde` (hoy por defecto) en los próximos `meses` meses."""
+    desde = desde or date.today()
+    with db.conexion() as c:
+        filas = c.execute(
+            "SELECT b.fecha, b.monto, k.cuenta_id, k.cuenta_nombre, k.moneda "
+            "FROM batches b JOIN compras k ON k.user_id = b.user_id AND k.batch_id = b.batch_id "
+            "WHERE b.user_id = ? AND b.fecha >= ? AND b.fecha < ?",
+            (user["id"], desde.isoformat(), proyeccion.fin_exclusivo(desde, meses).isoformat()),
+        ).fetchall()
+    return proyeccion.proyectar([dict(f) for f in filas], desde, meses)
 
 
 @app.post("/api/compras/{batch_id}/anular")

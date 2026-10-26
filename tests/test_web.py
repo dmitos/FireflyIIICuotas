@@ -331,3 +331,24 @@ def test_migracion_de_base_anterior(client):
         assert {"fecha", "monto", "descripcion"} <= cols
         assert c.execute("SELECT firefly_id FROM batches").fetchone()["firefly_id"] == "7"
         c.execute("SELECT 1 FROM compras")
+
+
+def test_proyeccion_agrupa_cuotas_pendientes(client):
+    csrf = registrar(client)
+    client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())
+    p = client.get("/api/proyeccion?meses=3&desde=2026-11-15").json()
+    assert p["meses"] == ["2026-11", "2026-12", "2027-01"]
+    assert p["montos"]["2026-11"] == {}  # la cuota del 10/11 ya venció
+    assert p["montos"]["2026-12"] == {"5": "33.33"}
+    assert p["totales"]["2027-01"] == {"UYU": "33.34"}
+    assert [(t["nombre"], t["moneda"]) for t in p["tarjetas"]] == [("BBVA", "UYU")]
+    assert client.get("/proyeccion").status_code == 200
+
+
+def test_proyeccion_valida_meses_y_requiere_sesion(client):
+    csrf = registrar(client)
+    client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())
+    assert client.get("/api/proyeccion?meses=0").status_code == 422
+    assert client.get("/api/proyeccion?meses=99").status_code == 422
+    client.post("/api/logout", headers={"X-CSRF-Token": csrf})
+    assert client.get("/api/proyeccion").status_code == 401
