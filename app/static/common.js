@@ -45,3 +45,9 @@ if (btnLogout) {
     try { await api("/api/logout", { method: "POST" }); } finally { location.href = "/login"; }
   });
 }
+
+const menuUsuario = $(".menu");
+if (menuUsuario) {
+  document.addEventListener("click", (e) => { if (!menuUsuario.contains(e.target)) menuUsuario.open = false; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") menuUsuario.open = false; });
+}
