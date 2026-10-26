@@ -1,0 +1,309 @@
+"use strict";
+
+const estado = {
+  datos: null,        // listas de Firefly
+  filas: [],          // cuotas {n, fecha, monto, descripcion}
+  editado: false,     // el usuario tocó filas a mano
+  batchId: uuid(),
+  seq: 0,             // para descartar respuestas viejas de preview
+};
+
+const campos = {
+  tarjeta: $("#tarjeta"), categoria: $("#categoria"), presupuesto: $("#presupuesto"),
+  destino: $("#destino"), descripcion: $("#descripcion"), cuotas: $("#cuotas"),
+  monto: $("#monto"), fecha: $("#fecha"), cierre: $("#cierre"), pago: $("#pago"),
+};
+
+const tarjetaActual = () => (estado.datos?.tarjetas || []).find((t) => t.id === campos.tarjeta.value);
+
+function hoyISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function llenarDatalist(id, items) {
+  const dl = $(id);
+  dl.replaceChildren(...items.map((i) => Object.assign(document.createElement("option"), { value: i.nombre })));
+}
+
+function idPorNombre(items, nombre) {
+  nombre = nombre.trim().toLowerCase();
+  if (!nombre) return null;
+  const hit = items.find((i) => i.nombre.toLowerCase() === nombre);
+  return hit ? hit.id : undefined; // undefined = escribió algo que no existe
+}
+
+// ── carga de datos ────────────────────────────────────────────────
+async function cargarDatos(refrescar = false) {
+  const estadoEl = $("#estado-datos");
+  try {
+    estado.datos = await api("/api/lookups" + (refrescar ? "?refrescar=true" : ""));
+  } catch (e) {
+    mostrar(estadoEl, e.message, "error");
+    return;
+  }
+  const d = estado.datos;
+  if (!d.tarjetas.length) {
+    mostrar(estadoEl, "No se encontraron tarjetas de crédito. En Firefly III creá una cuenta de activos con rol «Credit card».", "warn");
+    return;
+  }
+  estadoEl.hidden = true;
+  campos.tarjeta.replaceChildren(...d.tarjetas.map((t) =>
+    Object.assign(document.createElement("option"), { value: t.id, textContent: `${t.nombre} (${t.moneda})` })));
+  llenarDatalist("#dl-categorias", d.categorias);
+  llenarDatalist("#dl-presupuestos", d.presupuestos);
+  llenarDatalist("#dl-destinos", d.destinos);
+  campos.fecha.value ||= hoyISO();
+  alElegirTarjeta();
+}
+
+function alElegirTarjeta() {
+  const t = tarjetaActual();
+  if (!t) return;
+  $("#moneda").textContent = t.moneda;
+  campos.monto.step = t.decimales > 0 ? String(1 / 10 ** t.decimales) : "1";
+  campos.cierre.value = t.cierre ?? "";
+  campos.pago.value = t.pago ?? 10;
+  recalcular();
+}
+
+// ── cálculo (la lógica vive en el servidor) ───────────────────────
+function datosForm() {
+  const t = tarjetaActual();
+  const v = {
+    descripcion: campos.descripcion.value.trim(),
+    cuotas: parseInt(campos.cuotas.value, 10),
+    monto: campos.monto.value.trim(),
+    fecha: campos.fecha.value,
+    cierre: parseInt(campos.cierre.value, 10),
+    pago: parseInt(campos.pago.value, 10),
+    decimales: t ? t.decimales : 2,
+  };
+  const completo = t && v.descripcion && v.cuotas >= 1 && v.monto && Number(v.monto) > 0 &&
+    v.fecha && v.cierre >= 1 && v.cierre <= 31 && v.pago >= 1 && v.pago <= 31;
+  return completo ? v : null;
+}
+
+let temporizador;
+function alCambiarForm() {
+  clearTimeout(temporizador);
+  temporizador = setTimeout(() => {
+    if (estado.editado) {
+      $("#aviso-recalcular").hidden = false;
+      return;
+    }
+    recalcular();
+  }, 250);
+}
+
+async function recalcular() {
+  const v = datosForm();
+  const errEl = $("#error-form");
+  mostrar(errEl, "", "");
+  $("#aviso-recalcular").hidden = true;
+  estado.editado = false;
+  if (!v) {
+    estado.filas = [];
+    pintarTabla();
+    return;
+  }
+  const mio = ++estado.seq;
+  try {
+    const r = await api("/api/preview", { method: "POST", body: v });
+    if (mio !== estado.seq) return;
+    estado.filas = r.cuotas;
+  } catch (e) {
+    if (mio !== estado.seq) return;
+    estado.filas = [];
+    mostrar(errEl, e.message, "error");
+  }
+  pintarTabla();
+}
+
+// ── tabla editable ────────────────────────────────────────────────
+function celdaInput(tipo, valor, alCambiar, extra = {}) {
+  const td = document.createElement("td");
+  const inp = Object.assign(document.createElement("input"), { type: tipo, value: valor, ...extra });
+  inp.addEventListener("input", () => { alCambiar(inp.value); });
+  td.append(inp);
+  return td;
+}
+
+function pintarTabla() {
+  const tabla = $("#tabla"), cuerpo = $("tbody", tabla);
+  const hay = estado.filas.length > 0;
+  tabla.hidden = !hay;
+  $("#vacio").hidden = hay;
+  cuerpo.replaceChildren();
+  const t = tarjetaActual();
+  const paso = t && t.decimales > 0 ? String(1 / 10 ** t.decimales) : "1";
+  estado.filas.forEach((f) => {
+    const tr = document.createElement("tr");
+    const n = document.createElement("td");
+    n.textContent = `${f.n}/${estado.filas.length}`;
+    tr.append(
+      n,
+      celdaInput("date", f.fecha, (v) => { f.fecha = v; marcarEditado(); }),
+      celdaInput("number", f.monto, (v) => { f.monto = v; marcarEditado(); actualizarSuma(); }, { step: paso, min: "0" }),
+      celdaInput("text", f.descripcion, (v) => { f.descripcion = v; marcarEditado(); }, { maxLength: 255 }),
+    );
+    cuerpo.append(tr);
+  });
+  actualizarSuma();
+  $("#btn-revisar").disabled = !hay;
+}
+
+function marcarEditado() {
+  estado.editado = true;
+}
+
+function actualizarSuma() {
+  const dec = tarjetaActual()?.decimales ?? 2;
+  const factor = 10 ** dec;
+  const suma = estado.filas.reduce((a, f) => a + Math.round((Number(f.monto) || 0) * factor), 0);
+  const total = Math.round((Number(campos.monto.value) || 0) * factor);
+  $("#suma").textContent = (suma / factor).toFixed(dec);
+  const dif = $("#diferencia");
+  if (suma === total) {
+    dif.textContent = "✓ coincide con el total";
+    dif.className = "ok-text";
+  } else {
+    dif.textContent = `⚠ difiere del total en ${((suma - total) / factor).toFixed(dec)}`;
+    dif.className = "warn-text";
+  }
+}
+
+// ── confirmación y carga ──────────────────────────────────────────
+function armarPayload() {
+  const d = estado.datos;
+  const resolver = (campo, lista, que) => {
+    const id = idPorNombre(lista, campos[campo].value);
+    if (id === undefined) throw new Error(`${que} «${campos[campo].value}» no existe en Firefly III`);
+    return id;
+  };
+  const filas = estado.filas;
+  for (const f of filas) {
+    if (!f.fecha) throw new Error(`Cuota ${f.n}: falta la fecha`);
+    if (!(Number(f.monto) > 0)) throw new Error(`Cuota ${f.n}: el monto debe ser mayor a 0`);
+    if (!f.descripcion.trim()) throw new Error(`Cuota ${f.n}: falta la descripción`);
+  }
+  return {
+    batch_id: estado.batchId,
+    cuenta_id: campos.tarjeta.value,
+    categoria_id: resolver("categoria", d.categorias, "La categoría"),
+    presupuesto_id: resolver("presupuesto", d.presupuestos, "El presupuesto"),
+    destino_id: resolver("destino", d.destinos, "La cuenta destino"),
+    fecha_compra: campos.fecha.value,
+    cierre: parseInt(campos.cierre.value, 10),
+    pago: parseInt(campos.pago.value, 10),
+    cuotas: filas.map((f) => ({ n: f.n, fecha: f.fecha, monto: String(f.monto), descripcion: f.descripcion.trim() })),
+  };
+}
+
+function abrirConfirmacion() {
+  const errEl = $("#error-form");
+  try {
+    armarPayload();
+  } catch (e) {
+    mostrar(errEl, e.message, "error");
+    return;
+  }
+  mostrar(errEl, "", "");
+  const t = tarjetaActual();
+  const dl = $("#resumen");
+  const items = [
+    ["Descripción", campos.descripcion.value.trim()],
+    ["Tarjeta", `${t.nombre} (${t.moneda})`],
+    ["Categoría", campos.categoria.value.trim() || "—"],
+    ["Presupuesto", campos.presupuesto.value.trim() || "—"],
+    ["Cuenta destino", campos.destino.value.trim() || "—"],
+    ["Fecha de compra", campos.fecha.value],
+    ["Total", `${t.moneda} ${campos.monto.value}`],
+  ];
+  dl.replaceChildren();
+  for (const [k, v] of items) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = k;
+    dd.textContent = v;
+    dl.append(dt, dd);
+  }
+  const cuerpo = $("#tabla-resumen tbody");
+  cuerpo.replaceChildren();
+  for (const f of estado.filas) {
+    const tr = document.createElement("tr");
+    for (const txt of [`${f.n}/${estado.filas.length}`, f.fecha, `${t.moneda} ${f.monto}`, f.descripcion]) {
+      const td = document.createElement("td");
+      td.textContent = txt;
+      tr.append(td);
+    }
+    tr.dataset.n = f.n;
+    cuerpo.append(tr);
+  }
+  mostrar($("#resultado"), "", "");
+  $("#btn-confirmar").hidden = false;
+  $("#btn-confirmar").disabled = false;
+  $("#btn-confirmar").textContent = "Cargar en Firefly III";
+  $("#btn-cancelar").hidden = false;
+  $("#btn-otra").hidden = true;
+  $("#dlg-confirmar").showModal();
+}
+
+async function confirmarCarga() {
+  const btn = $("#btn-confirmar"), res = $("#resultado");
+  let payload;
+  try { payload = armarPayload(); } catch (e) { mostrar(res, e.message, "error"); return; }
+  btn.disabled = true;
+  mostrar(res, "Creando transacciones…", "");
+  try {
+    const r = await api("/api/cargar", { method: "POST", body: payload });
+    for (const x of r.resultados) {
+      const tr = $(`#tabla-resumen tr[data-n="${x.n}"]`);
+      if (tr) tr.classList.add(x.ok ? "fila-ok" : "fila-error");
+      if (tr && !x.ok) tr.title = x.error;
+    }
+    if (r.errores === 0) {
+      mostrar(res, `✓ ${r.total} cuota(s) en Firefly III.`, "ok");
+      btn.hidden = true;
+      $("#btn-cancelar").hidden = true;
+      $("#btn-otra").hidden = false;
+      estado.batchId = uuid();
+      limpiarForm(); // evita recargar la misma compra si se cierra el diálogo con Esc
+      cargarDatos(true); // refresca cierre/pago guardados
+    } else {
+      const primera = r.resultados.find((x) => !x.ok);
+      mostrar(res, `${r.creadas} creadas, ${r.errores} con error (${primera.error}). Reintentar solo carga las que faltan.`, "error");
+      btn.disabled = false;
+      btn.textContent = "Reintentar las que faltan";
+    }
+  } catch (e) {
+    mostrar(res, e.message, "error");
+    btn.disabled = false;
+  }
+}
+
+function limpiarForm() {
+  for (const k of ["categoria", "presupuesto", "destino", "descripcion", "cuotas", "monto"]) campos[k].value = "";
+  campos.fecha.value = hoyISO();
+  estado.filas = [];
+  estado.editado = false;
+  pintarTabla();
+}
+
+function nuevaCompra() {
+  $("#dlg-confirmar").close();
+  campos.descripcion.focus();
+}
+
+// ── eventos ───────────────────────────────────────────────────────
+campos.tarjeta.addEventListener("change", alElegirTarjeta);
+for (const k of ["descripcion", "cuotas", "monto", "fecha", "cierre", "pago"]) {
+  campos[k].addEventListener("input", alCambiarForm);
+}
+$("#btn-recalcular").addEventListener("click", recalcular);
+$("#btn-revisar").addEventListener("click", abrirConfirmacion);
+$("#btn-cancelar").addEventListener("click", () => $("#dlg-confirmar").close());
+$("#btn-confirmar").addEventListener("click", confirmarCarga);
+$("#btn-otra").addEventListener("click", nuevaCompra);
+$("#form").addEventListener("submit", (ev) => ev.preventDefault());
+
+cargarDatos();

@@ -1,0 +1,544 @@
+import re
+import secrets
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field, field_validator
+
+from . import config, cuotas, db, security
+from .firefly import Firefly, FireflyError, normalizar_url
+
+BASE = Path(__file__).parent
+templates = Jinja2Templates(directory=BASE / "templates")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    security._get_fernet()  # crea la clave secreta si falta
+    yield
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+
+
+# ── seguridad HTTP ────────────────────────────────────────────────
+
+CSP = (
+    "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+    "base-uri 'none'; form-action 'self'"
+)
+
+
+@app.middleware("http")
+async def cabeceras_y_origen(request: Request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origen = request.headers.get("origin")
+        if origen:
+            host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+            if urlparse(origen).netloc != host:
+                return JSONResponse({"detail": "Origen no permitido"}, status_code=403)
+    resp = await call_next(request)
+    resp.headers["Content-Security-Policy"] = CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.exception_handler(RequestValidationError)
+async def validacion(request: Request, exc: RequestValidationError):
+    msgs = []
+    for e in exc.errors():
+        campo = ".".join(str(x) for x in e["loc"] if x not in ("body", "query"))
+        msgs.append(f"{campo}: {e['msg']}" if campo else e["msg"])
+    return JSONResponse({"detail": "Datos inválidos — " + "; ".join(msgs)}, status_code=422)
+
+
+# ── sesión y autenticación ────────────────────────────────────────
+
+class NoAutenticado(Exception):
+    pass
+
+
+@app.exception_handler(NoAutenticado)
+async def no_autenticado(request: Request, exc: NoAutenticado):
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"detail": "Sesión vencida"}, status_code=401)
+    return RedirectResponse("/login", status_code=303)
+
+
+def hay_usuarios() -> bool:
+    with db.conexion() as c:
+        return c.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+
+
+def crear_sesion(user_id: int) -> tuple[str, str]:
+    token, csrf = security.nuevo_token(), security.nuevo_token()
+    vence = int(time.time()) + config.SESSION_HOURS * 3600
+    with db.conexion() as c:
+        c.execute("DELETE FROM sessions WHERE expires_at < ?", (int(time.time()),))
+        c.execute(
+            "INSERT INTO sessions (token_hash, user_id, csrf, expires_at) VALUES (?,?,?,?)",
+            (security.hash_token(token), user_id, csrf, vence),
+        )
+    return token, csrf
+
+
+def poner_cookie(resp, token: str):
+    resp.set_cookie(
+        config.COOKIE_NAME, token,
+        max_age=config.SESSION_HOURS * 3600,
+        httponly=True, secure=config.COOKIE_SECURE, samesite="lax", path="/",
+    )
+
+
+def usuario_actual(request: Request) -> dict:
+    token = request.cookies.get(config.COOKIE_NAME)
+    if not token:
+        raise NoAutenticado()
+    with db.conexion() as c:
+        fila = c.execute(
+            """SELECT u.*, s.csrf, s.token_hash FROM sessions s JOIN users u ON u.id = s.user_id
+               WHERE s.token_hash = ? AND s.expires_at > ?""",
+            (security.hash_token(token), int(time.time())),
+        ).fetchone()
+    if not fila:
+        raise NoAutenticado()
+    return dict(fila)
+
+
+def usuario_csrf(request: Request, user: dict = Depends(usuario_actual)) -> dict:
+    """Para acciones que modifican datos: exige el token CSRF de la sesión."""
+    enviado = request.headers.get("x-csrf-token", "")
+    if not enviado or not secrets.compare_digest(enviado, user["csrf"]):
+        raise HTTPException(403, "Token CSRF inválido; recargá la página")
+    return user
+
+
+def solo_admin(user: dict = Depends(usuario_csrf)) -> dict:
+    if not user["is_admin"]:
+        raise HTTPException(403, "Solo el administrador puede hacer esto")
+    return user
+
+
+def ip_cliente(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+# ── Firefly por usuario (con caché corta de listas) ───────────────
+
+_cache: dict[int, tuple[float, dict]] = {}
+_cache_lock = threading.Lock()
+CACHE_SEG = 120
+
+
+def cliente_firefly(user: dict) -> Firefly:
+    if not user["firefly_url"] or not user["token_enc"]:
+        raise HTTPException(409, "Primero vinculá tu Firefly III en Ajustes")
+    try:
+        return Firefly(user["firefly_url"], security.descifrar(user["token_enc"]))
+    except FireflyError as e:
+        raise HTTPException(400, str(e))
+
+
+def lookups_usuario(user: dict, refrescar: bool = False) -> dict:
+    with _cache_lock:
+        hit = _cache.get(user["id"])
+        if hit and not refrescar and time.monotonic() - hit[0] < CACHE_SEG:
+            return hit[1]
+    ff = cliente_firefly(user)
+    try:
+        datos = ff.lookups()
+    except FireflyError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        ff.close()
+    with _cache_lock:
+        _cache[user["id"]] = (time.monotonic(), datos)
+    return datos
+
+
+def olvidar_cache(user_id: int):
+    with _cache_lock:
+        _cache.pop(user_id, None)
+
+
+# ── páginas ───────────────────────────────────────────────────────
+
+def render(request: Request, nombre: str, user: dict | None = None, **ctx):
+    ctx.update(user=user, csrf=user["csrf"] if user else "")
+    return templates.TemplateResponse(request, nombre, ctx)
+
+
+@app.get("/healthz", include_in_schema=False)
+def healthz():
+    return {"ok": True}
+
+
+@app.get("/")
+def inicio(request: Request):
+    if not hay_usuarios():
+        return RedirectResponse("/setup", status_code=303)
+    user = usuario_actual(request)
+    return render(request, "index.html", user, vinculado=bool(user["token_enc"]))
+
+
+@app.get("/setup")
+def setup_form(request: Request):
+    if hay_usuarios():
+        return RedirectResponse("/login", status_code=303)
+    return render(request, "setup.html", url_sugerida=config.DEFAULT_FIREFLY_URL, error=None)
+
+
+@app.post("/setup")
+def setup_post(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    password2: str = Form(...),
+    firefly_url: str = Form(""),
+    firefly_token: str = Form(""),
+):
+    if hay_usuarios():
+        raise HTTPException(403, "La instalación ya está configurada")
+
+    def fallo(msg):
+        return render(request, "setup.html", url_sugerida=firefly_url, error=msg)
+
+    username = username.strip()
+    if not re.fullmatch(r"[\w.@-]{3,40}", username):
+        return fallo("El usuario debe tener 3 a 40 caracteres (letras, números, . _ - @)")
+    if password != password2:
+        return fallo("Las contraseñas no coinciden")
+    if (msg := security.validar_password(password)):
+        return fallo(msg)
+
+    url = token_enc = None
+    if firefly_url.strip() or firefly_token.strip():
+        try:
+            url = normalizar_url(firefly_url)
+            ff = Firefly(url, firefly_token.strip())
+            try:
+                ff.about()
+            finally:
+                ff.close()
+        except FireflyError as e:
+            return fallo(str(e))
+        token_enc = security.cifrar(firefly_token.strip())
+
+    with db.conexion() as c:
+        cur = c.execute(
+            "INSERT INTO users (username, password_hash, is_admin, firefly_url, token_enc) VALUES (?,?,1,?,?)",
+            (username, security.hash_password(password), url, token_enc),
+        )
+        uid = cur.lastrowid
+    token, _ = crear_sesion(uid)
+    resp = RedirectResponse("/", status_code=303)
+    poner_cookie(resp, token)
+    return resp
+
+
+@app.get("/login")
+def login_form(request: Request):
+    if not hay_usuarios():
+        return RedirectResponse("/setup", status_code=303)
+    return render(request, "login.html", error=None)
+
+
+@app.post("/login")
+def login_post(request: Request, username: str = Form(...), password: str = Form(...)):
+    ip, usuario = f"ip:{ip_cliente(request)}", f"user:{username.strip().lower()}"
+    if security.limite_login.bloqueado(ip, usuario):
+        return render(
+            request, "login.html",
+            error=f"Demasiados intentos. Esperá {config.LOGIN_LOCK_MINUTES} minutos.",
+        )
+    with db.conexion() as c:
+        fila = c.execute("SELECT * FROM users WHERE username = ?", (username.strip(),)).fetchone()
+    if not security.verify_password(fila["password_hash"] if fila else None, password):
+        security.limite_login.fallo(ip, usuario)
+        return render(request, "login.html", error="Usuario o contraseña incorrectos")
+    security.limite_login.exito(ip, usuario)
+    token, _ = crear_sesion(fila["id"])
+    resp = RedirectResponse("/", status_code=303)
+    poner_cookie(resp, token)
+    return resp
+
+
+@app.post("/api/logout")
+def logout(user: dict = Depends(usuario_csrf)):
+    with db.conexion() as c:
+        c.execute("DELETE FROM sessions WHERE token_hash = ?", (user["token_hash"],))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(config.COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/ajustes")
+def ajustes(request: Request, user: dict = Depends(usuario_actual)):
+    with db.conexion() as c:
+        usuarios = c.execute("SELECT id, username, is_admin FROM users ORDER BY id").fetchall()
+    return render(
+        request, "ajustes.html", user,
+        usuarios=[dict(u) for u in usuarios],
+        url_actual=user["firefly_url"] or config.DEFAULT_FIREFLY_URL,
+        vinculado=bool(user["token_enc"]),
+        min_password=security.MIN_PASSWORD,
+    )
+
+
+# ── API: ajustes ──────────────────────────────────────────────────
+
+class FireflyIn(BaseModel):
+    url: str
+    token: str = ""  # vacío = conservar el token guardado
+
+
+@app.post("/api/ajustes/firefly")
+def guardar_firefly(datos: FireflyIn, user: dict = Depends(usuario_csrf)):
+    try:
+        url = normalizar_url(datos.url)
+    except FireflyError as e:
+        raise HTTPException(400, str(e))
+    if datos.token.strip():
+        token = datos.token.strip()
+    elif user["token_enc"]:
+        token = security.descifrar(user["token_enc"])
+    else:
+        raise HTTPException(400, "Ingresá el token de acceso personal")
+    ff = Firefly(url, token)
+    try:
+        info = ff.about()
+    except FireflyError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        ff.close()
+    with db.conexion() as c:
+        c.execute(
+            "UPDATE users SET firefly_url = ?, token_enc = ? WHERE id = ?",
+            (url, security.cifrar(token), user["id"]),
+        )
+    olvidar_cache(user["id"])
+    return {"ok": True, "version": info.get("version", "")}
+
+
+class PasswordIn(BaseModel):
+    actual: str
+    nueva: str
+
+
+@app.post("/api/ajustes/password")
+def cambiar_password(datos: PasswordIn, user: dict = Depends(usuario_csrf)):
+    if not security.verify_password(user["password_hash"], datos.actual):
+        raise HTTPException(400, "La contraseña actual no es correcta")
+    if (msg := security.validar_password(datos.nueva)):
+        raise HTTPException(400, msg)
+    with db.conexion() as c:
+        c.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                  (security.hash_password(datos.nueva), user["id"]))
+        # cierra las demás sesiones de este usuario
+        c.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                  (user["id"], user["token_hash"]))
+    return {"ok": True}
+
+
+class UsuarioIn(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/usuarios")
+def crear_usuario(datos: UsuarioIn, user: dict = Depends(solo_admin)):
+    nombre = datos.username.strip()
+    if not re.fullmatch(r"[\w.@-]{3,40}", nombre):
+        raise HTTPException(400, "El usuario debe tener 3 a 40 caracteres (letras, números, . _ - @)")
+    if (msg := security.validar_password(datos.password)):
+        raise HTTPException(400, msg)
+    with db.conexion() as c:
+        if c.execute("SELECT 1 FROM users WHERE username = ?", (nombre,)).fetchone():
+            raise HTTPException(409, "Ya existe un usuario con ese nombre")
+        c.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)",
+                  (nombre, security.hash_password(datos.password)))
+    return {"ok": True}
+
+
+@app.delete("/api/usuarios/{uid}")
+def borrar_usuario(uid: int, user: dict = Depends(solo_admin)):
+    if uid == user["id"]:
+        raise HTTPException(400, "No podés eliminar tu propio usuario")
+    with db.conexion() as c:
+        c.execute("DELETE FROM users WHERE id = ?", (uid,))
+    olvidar_cache(uid)
+    return {"ok": True}
+
+
+# ── API: datos de Firefly ─────────────────────────────────────────
+
+@app.get("/api/lookups")
+def api_lookups(refrescar: bool = False, user: dict = Depends(usuario_actual)):
+    datos = lookups_usuario(user, refrescar)
+    with db.conexion() as c:
+        guardados = {
+            r["account_id"]: r
+            for r in c.execute("SELECT * FROM card_settings WHERE user_id = ?", (user["id"],))
+        }
+    tarjetas = []
+    for t in datos["tarjetas"]:
+        g = guardados.get(t["id"])
+        tarjetas.append({
+            **t,
+            "cierre": g["cierre"] if g else None,
+            "pago": (g["pago"] if g and g["pago"] else config.DIA_PAGO_DEFAULT),
+        })
+    return {**datos, "tarjetas": tarjetas}
+
+
+# ── API: cálculo y carga de cuotas ────────────────────────────────
+
+class PreviewIn(BaseModel):
+    descripcion: str = Field(min_length=1, max_length=200)
+    cuotas: int = Field(ge=1, le=config.MAX_CUOTAS)
+    monto: Decimal = Field(gt=0, max_digits=15)
+    fecha: date
+    cierre: int = Field(ge=1, le=31)
+    pago: int = Field(ge=1, le=31)
+    decimales: int = Field(ge=0, le=8)
+
+
+@app.post("/api/preview")
+def preview(datos: PreviewIn, user: dict = Depends(usuario_csrf)):
+    try:
+        filas = cuotas.generar_cuotas(
+            datos.descripcion.strip(), datos.monto, datos.cuotas, datos.fecha,
+            datos.cierre, datos.pago, datos.decimales,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"cuotas": [
+        {"n": f["n"], "fecha": f["fecha"].isoformat(), "monto": str(f["monto"]),
+         "descripcion": f["descripcion"]}
+        for f in filas
+    ]}
+
+
+class CuotaIn(BaseModel):
+    n: int = Field(ge=1, le=config.MAX_CUOTAS)
+    fecha: date
+    monto: Decimal = Field(gt=0, max_digits=15)
+    descripcion: str = Field(min_length=1, max_length=255)
+
+
+class CargaIn(BaseModel):
+    batch_id: str
+    cuenta_id: str
+    categoria_id: str | None = None
+    presupuesto_id: str | None = None
+    destino_id: str | None = None
+    fecha_compra: date
+    cierre: int = Field(ge=1, le=31)
+    pago: int = Field(ge=1, le=31)
+    cuotas: list[CuotaIn] = Field(min_length=1, max_length=config.MAX_CUOTAS)
+
+    @field_validator("batch_id")
+    @classmethod
+    def _uuid(cls, v):
+        return str(uuid.UUID(v))
+
+
+def _en(lista: list[dict], id_: str | None, que: str) -> dict | None:
+    if not id_:
+        return None
+    for x in lista:
+        if x["id"] == id_:
+            return x
+    raise HTTPException(400, f"{que} no encontrada en tu Firefly III")
+
+
+@app.post("/api/cargar")
+def cargar(datos: CargaIn, user: dict = Depends(usuario_csrf)):
+    listas = lookups_usuario(user)
+    tarjeta = _en(listas["tarjetas"], datos.cuenta_id, "La tarjeta")
+    if not tarjeta:
+        raise HTTPException(400, "Falta elegir la tarjeta")
+    categoria = _en(listas["categorias"], datos.categoria_id, "La categoría")
+    presupuesto = _en(listas["presupuestos"], datos.presupuesto_id, "El presupuesto")
+    destino = _en(listas["destinos"], datos.destino_id, "La cuenta destino")
+
+    dec = tarjeta["decimales"]
+    numeros = [c.n for c in datos.cuotas]
+    if len(set(numeros)) != len(numeros):
+        raise HTTPException(400, "Hay cuotas repetidas")
+    for c in datos.cuotas:
+        if c.monto.as_tuple().exponent < -dec:
+            raise HTTPException(400, f"Cuota {c.n}: la moneda admite como máximo {dec} decimales")
+
+    with db.conexion() as c:
+        c.execute(
+            """INSERT INTO card_settings (user_id, account_id, cierre, pago) VALUES (?,?,?,?)
+               ON CONFLICT(user_id, account_id) DO UPDATE SET cierre = excluded.cierre, pago = excluded.pago""",
+            (user["id"], tarjeta["id"], datos.cierre, datos.pago),
+        )
+        hechas = {
+            r["n"] for r in c.execute(
+                "SELECT n FROM batches WHERE user_id = ? AND batch_id = ?",
+                (user["id"], datos.batch_id),
+            )
+        }
+
+    total = len(datos.cuotas)
+    ff = cliente_firefly(user)
+    resultados = []
+    try:
+        for cuota in sorted(datos.cuotas, key=lambda x: x.n):
+            if cuota.n in hechas:
+                resultados.append({"n": cuota.n, "ok": True, "ya_cargada": True})
+                continue
+            tx = {
+                "type": "withdrawal",
+                "date": cuota.fecha.isoformat(),
+                "book_date": datos.fecha_compra.isoformat(),
+                "amount": str(cuota.monto),
+                "description": cuota.descripcion.strip(),
+                "source_id": tarjeta["id"],
+                "currency_code": tarjeta["moneda"],
+            }
+            if categoria:
+                tx["category_id"] = categoria["id"]
+            if presupuesto:
+                tx["budget_id"] = presupuesto["id"]
+            if destino:
+                tx["destination_id"] = destino["id"]
+            try:
+                ff_id = ff.crear_transaccion(tx)
+            except FireflyError as e:
+                resultados.append({"n": cuota.n, "ok": False, "error": str(e)})
+                continue
+            with db.conexion() as c:
+                c.execute(
+                    "INSERT OR IGNORE INTO batches (user_id, batch_id, n, firefly_id) VALUES (?,?,?,?)",
+                    (user["id"], datos.batch_id, cuota.n, ff_id),
+                )
+            resultados.append({"n": cuota.n, "ok": True})
+    finally:
+        ff.close()
+
+    return {
+        "resultados": resultados,
+        "creadas": sum(1 for r in resultados if r["ok"] and not r.get("ya_cargada")),
+        "errores": sum(1 for r in resultados if not r["ok"]),
+        "total": total,
+    }

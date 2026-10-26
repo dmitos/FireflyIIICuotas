@@ -1,0 +1,31 @@
+services:
+  fireflycuotas:
+    build: .
+    container_name: fireflycuotas
+    restart: unless-stopped
+    ports:
+      # Solo loopback por defecto: se publica a internet detrás de tu proxy con HTTPS.
+      - "${BIND_ADDR:-127.0.0.1}:${PORT:-8011}:8000"
+    environment:
+      # true = la cookie de sesión solo viaja por HTTPS (usar false únicamente para probar por http)
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      # IPs de las que se confía X-Forwarded-For (tu proxy). "*" es válido si el puerto solo está en loopback.
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-*}"
+      FIREFLY_DEFAULT_URL: "${FIREFLY_DEFAULT_URL:-}"
+      SESSION_HOURS: "${SESSION_HOURS:-12}"
+      # Opcional. Si no se define, se genera una clave en el volumen /data
+      SECRET_KEY: "${SECRET_KEY:-}"
+    volumes:
+      - fireflycuotas_data:/data
+    networks:
+      - default
+      - firefly
+
+volumes:
+  fireflycuotas_data:
+
+networks:
+  # Red donde vive tu Firefly III, para poder usar http://firefly_iii_core:8080
+  firefly:
+    external: true
+    name: ${FIREFLY_NETWORK:-firefly_firefly_iii}

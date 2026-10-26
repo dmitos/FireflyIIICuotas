@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Configuración inicial · Firefly Cuotas{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Configuración inicial</h1>
+  <p class="hint">Creá el usuario administrador y, si querés, vinculá tu Firefly III ahora (también podés hacerlo después en Ajustes).</p>
+  {% if error %}<p class="msg error">{{ error }}</p>{% endif %}
+  <form method="post" action="/setup" autocomplete="off">
+    <h2>Administrador</h2>
+    <label>Usuario <input name="username" autocomplete="username" required autofocus></label>
+    <label>Contraseña <small>(mínimo 10 caracteres)</small>
+      <input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    <label>Repetir contraseña
+      <input name="password2" type="password" autocomplete="new-password" minlength="10" required></label>
+    <h2>Firefly III <small>(opcional ahora)</small></h2>
+    <label>URL de tu Firefly III
+      <input name="firefly_url" type="url" placeholder="https://firefly.midominio.com" value="{{ url_sugerida or '' }}"></label>
+    <label>Token de acceso personal
+      <input name="firefly_token" type="password" autocomplete="off"></label>
+    <p class="hint">Lo generás en Firefly III → Opciones → Perfil → OAuth → <em>Personal Access Tokens</em>. Se guarda cifrado.</p>
+    <button class="primary" type="submit">Crear y entrar</button>
+  </form>
+</section>
+{% endblock %}

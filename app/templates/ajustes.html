@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Ajustes · Firefly Cuotas{% endblock %}
+{% block content %}
+<div class="stack">
+<section class="card">
+  <h1>Vincular Firefly III</h1>
+  <form id="form-firefly" autocomplete="off">
+    <label>URL de Firefly III
+      <input id="ff-url" type="url" required value="{{ url_actual }}" placeholder="https://firefly.midominio.com"></label>
+    <label>Token de acceso personal
+      <input id="ff-token" type="password" autocomplete="off"
+             placeholder="{{ 'Dejalo vacío para conservar el guardado' if vinculado else 'Pegá tu token' }}"
+             {{ '' if vinculado else 'required' }}></label>
+    <p class="hint">Firefly III → Opciones → Perfil → OAuth → <em>Personal Access Tokens</em>. Se guarda cifrado en el servidor.</p>
+    <button class="primary" type="submit">Probar y guardar</button>
+    <p id="msg-firefly" class="msg" hidden></p>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Cambiar contraseña</h2>
+  <form id="form-pass" autocomplete="off">
+    <label>Contraseña actual <input id="pw-actual" type="password" autocomplete="current-password" required></label>
+    <label>Nueva contraseña <small>(mínimo {{ min_password }} caracteres)</small>
+      <input id="pw-nueva" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
+    <button class="primary" type="submit">Cambiar</button>
+    <p id="msg-pass" class="msg" hidden></p>
+  </form>
+</section>
+
+{% if user.is_admin %}
+<section class="card">
+  <h2>Usuarios</h2>
+  <p class="hint">Cada usuario vincula su propio Firefly III con su propio token.</p>
+  <ul class="usuarios">
+    {% for u in usuarios %}
+    <li>{{ u.username }}{% if u.is_admin %} <span class="badge">admin</span>{% endif %}
+      {% if u.id != user.id %}<button class="link borrar-usuario" data-id="{{ u.id }}" data-nombre="{{ u.username }}">Eliminar</button>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <form id="form-usuario" autocomplete="off">
+    <div class="row2">
+      <label>Usuario nuevo <input id="nu-user" required></label>
+      <label>Contraseña inicial <input id="nu-pass" type="password" minlength="{{ min_password }}" autocomplete="new-password" required></label>
+    </div>
+    <button class="primary" type="submit">Crear usuario</button>
+    <p id="msg-usuario" class="msg" hidden></p>
+  </form>
+</section>
+{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/ajustes.js"></script>{% endblock %}

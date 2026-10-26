@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block content %}
+{% if not vinculado %}
+<section class="card">
+  <p class="msg warn">Todavía no vinculaste tu Firefly III. <a href="/ajustes">Andá a Ajustes</a> y cargá la URL y el token.</p>
+</section>
+{% else %}
+<div class="grid">
+  <section class="card">
+    <h1>Nueva compra en cuotas</h1>
+    <p id="estado-datos" class="hint">Cargando datos de Firefly III…</p>
+    <form id="form" autocomplete="off">
+      <label>Tarjeta <select id="tarjeta" required></select></label>
+      <div class="row2">
+        <label>Categoría <small>(opcional)</small>
+          <input id="categoria" list="dl-categorias" placeholder="Escribí para buscar"></label>
+        <label>Presupuesto <small>(opcional)</small>
+          <input id="presupuesto" list="dl-presupuestos" placeholder="Escribí para buscar"></label>
+      </div>
+      <label>Cuenta destino <small>(opcional)</small>
+        <input id="destino" list="dl-destinos" placeholder="Escribí para buscar"></label>
+      <datalist id="dl-categorias"></datalist>
+      <datalist id="dl-presupuestos"></datalist>
+      <datalist id="dl-destinos"></datalist>
+
+      <label>Descripción <input id="descripcion" maxlength="200" required placeholder="Ej: Notebook Samsung"></label>
+      <div class="row3">
+        <label>Cuotas <input id="cuotas" type="number" min="1" max="120" step="1" required placeholder="12"></label>
+        <label>Monto total <span id="moneda" class="badge"></span>
+          <input id="monto" type="number" min="0" step="any" inputmode="decimal" required placeholder="15000.50"></label>
+        <label>Fecha de la compra <input id="fecha" type="date" required></label>
+      </div>
+      <div class="row2">
+        <label>Día de cierre <small>(se guarda)</small>
+          <input id="cierre" type="number" min="1" max="31" required placeholder="3"></label>
+        <label>Día de pago <small>(se guarda)</small>
+          <input id="pago" type="number" min="1" max="31" required placeholder="10"></label>
+      </div>
+    </form>
+    <p id="error-form" class="msg error" hidden></p>
+  </section>
+
+  <section class="card">
+    <h2>Cuotas <small>(podés editar fecha, monto y descripción)</small></h2>
+    <p id="aviso-recalcular" class="msg warn" hidden>
+      Cambiaste datos del formulario después de editar cuotas a mano.
+      <button id="btn-recalcular" class="link" type="button">Recalcular (se pierden tus ediciones)</button>
+    </p>
+    <p id="vacio" class="hint">Completá el formulario para ver las cuotas.</p>
+    <div class="tabla-wrap">
+      <table id="tabla" hidden>
+        <thead><tr><th>#</th><th>Fecha</th><th>Monto</th><th>Descripción</th></tr></thead>
+        <tbody></tbody>
+        <tfoot><tr><td colspan="2">Suma de cuotas</td><td id="suma"></td><td id="diferencia"></td></tr></tfoot>
+      </table>
+    </div>
+    <div class="acciones">
+      <button id="btn-revisar" class="primary" type="button" disabled>Revisar y cargar</button>
+    </div>
+  </section>
+</div>
+
+<dialog id="dlg-confirmar">
+  <h2>Confirmar carga</h2>
+  <dl id="resumen"></dl>
+  <div class="tabla-wrap"><table id="tabla-resumen"><tbody></tbody></table></div>
+  <p id="resultado" class="msg" hidden></p>
+  <div class="acciones">
+    <button id="btn-cancelar" type="button">Volver a editar</button>
+    <button id="btn-confirmar" class="primary" type="button">Cargar en Firefly III</button>
+    <button id="btn-otra" class="primary" type="button" hidden>Cargar otra compra</button>
+  </div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if vinculado %}<script src="/static/app.js"></script>{% endif %}{% endblock %}

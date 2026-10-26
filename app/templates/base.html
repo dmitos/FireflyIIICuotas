@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf" content="{{ csrf }}">
+  <title>{% block title %}Firefly Cuotas{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">🔥 Firefly Cuotas</a>
+    {% if user %}
+    <nav>
+      <a href="/">Nueva compra</a>
+      <a href="/ajustes">Ajustes</a>
+      <span class="user">{{ user.username }}</span>
+      <button id="btn-logout" class="link">Salir</button>
+    </nav>
+    {% endif %}
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+  <script src="/static/common.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
