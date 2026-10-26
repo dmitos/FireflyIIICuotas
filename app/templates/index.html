@@ -25,16 +25,16 @@
 
       <label>Descripción <input id="descripcion" maxlength="200" required placeholder="Ej: Notebook Samsung"></label>
       <div class="row3">
-        <label>Cuotas <input id="cuotas" type="number" min="1" max="120" step="1" required placeholder="12"></label>
+        <label>Cuotas <input id="cuotas" type="number" min="1" max="120" step="1" required placeholder="--"></label>
         <label>Monto total <span id="moneda" class="badge"></span>
-          <input id="monto" type="number" min="0" step="any" inputmode="decimal" required placeholder="15000.50"></label>
+          <input id="monto" type="number" min="0" step="any" inputmode="decimal" required placeholder="--"></label>
         <label>Fecha de la compra <input id="fecha" type="date" required></label>
       </div>
       <div class="row2">
         <label>Día de cierre <small>(se guarda)</small>
-          <input id="cierre" type="number" min="1" max="31" required placeholder="3"></label>
+          <input id="cierre" type="number" min="1" max="31" required placeholder="--"></label>
         <label>Día de pago <small>(se guarda)</small>
-          <input id="pago" type="number" min="1" max="31" required placeholder="10"></label>
+          <input id="pago" type="number" min="1" max="31" required placeholder="--"></label>
       </div>
     </form>
     <p id="error-form" class="msg error" hidden></p>
