@@ -189,6 +189,7 @@ function armarPayload() {
   }
   return {
     batch_id: estado.batchId,
+    descripcion: campos.descripcion.value.trim(),
     cuenta_id: campos.tarjeta.value,
     categoria_id: resolver("categoria", d.categorias, "La categoría"),
     presupuesto_id: resolver("presupuesto", d.presupuestos, "El presupuesto"),

@@ -35,11 +35,13 @@ class Firefly:
     def close(self):
         self._http.close()
 
-    def _req(self, method: str, path: str, **kw) -> dict:
+    def _req(self, method: str, path: str, *, vacio_ok: tuple[int, ...] = (), **kw) -> dict:
         try:
             resp = self._http.request(method, path, **kw)
         except httpx.HTTPError:
             raise FireflyError(f"No se pudo conectar con Firefly III en {self.base}")
+        if resp.status_code in vacio_ok:
+            return {}
         if resp.status_code in (401, 403):
             raise FireflyError("Firefly III rechazó el token (inválido o sin permisos)")
         if resp.status_code == 422:
@@ -103,3 +105,7 @@ class Firefly:
     def crear_transaccion(self, tx: dict) -> str:
         data = self._req("POST", "/transactions", json={"transactions": [tx]})
         return str(data.get("data", {}).get("id", ""))
+
+    def borrar_transaccion(self, ff_id: str) -> None:
+        """Borra una transacción. Si ya no existe (404) se considera borrada."""
+        self._req("DELETE", f"/transactions/{ff_id}", vacio_ok=(200, 204, 404))

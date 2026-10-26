@@ -13,6 +13,8 @@ class FalsoFirefly:
     """Reemplaza al cliente real: sin red."""
     creadas: list[dict] = []
     fallar_en: set[int] = set()
+    borradas: list[str] = []
+    fallar_borrado: set[str] = set()
 
     def __init__(self, url, token):
         self.base = url
@@ -41,6 +43,11 @@ class FalsoFirefly:
         FalsoFirefly.creadas.append(tx)
         return str(100 + n)
 
+    def borrar_transaccion(self, ff_id):
+        if ff_id in FalsoFirefly.fallar_borrado:
+            raise FireflyError("Firefly III respondió con error 500")
+        FalsoFirefly.borradas.append(ff_id)
+
 
 @pytest.fixture()
 def client(monkeypatch):
@@ -53,6 +60,8 @@ def client(monkeypatch):
     main._cache.clear()
     FalsoFirefly.creadas = []
     FalsoFirefly.fallar_en = set()
+    FalsoFirefly.borradas = []
+    FalsoFirefly.fallar_borrado = set()
     monkeypatch.setattr(main, "Firefly", FalsoFirefly)
     with TestClient(main.app, base_url="http://testserver") as c:
         yield c
@@ -157,7 +166,7 @@ def test_preview_con_decimales(client):
 
 def payload(batch="3f2b8c1e-8f0a-4a52-9d2e-1a2b3c4d5e6f", **extra):
     base = {
-        "batch_id": batch, "cuenta_id": "5", "categoria_id": "1", "presupuesto_id": None,
+        "batch_id": batch, "descripcion": "TV", "cuenta_id": "5", "categoria_id": "1", "presupuesto_id": None,
         "destino_id": "3", "fecha_compra": "2026-10-15", "cierre": 26, "pago": 10,
         "cuotas": [
             {"n": 1, "fecha": "2026-11-10", "monto": "33.33", "descripcion": "TV - Cuota 1/3"},
@@ -221,3 +230,104 @@ def test_aislamiento_entre_usuarios_y_permisos(client):
     assert client.post("/api/usuarios", headers=ha, json={"username": "x" * 5, "password": PASS}).status_code == 403
     assert client.get("/api/lookups").status_code == 409        # ana todavía no vinculó su Firefly
     assert client.post("/api/cargar", headers=ha, json=payload()).status_code == 409
+
+
+# ── historial y anulación ─────────────────────────────────────────
+
+OTRO = "9a1d2c3e-1111-4222-8333-444455556666"
+
+
+def test_historial_lista_la_compra_cargada(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    assert client.get("/api/compras").json() == {"compras": []}
+    client.post("/api/cargar", headers=h, json=payload())
+    c = client.get("/api/compras").json()["compras"]
+    assert len(c) == 1
+    assert (c[0]["descripcion"], c[0]["tarjeta"], c[0]["moneda"]) == ("TV", "BBVA", "UYU")
+    assert (c[0]["total"], c[0]["n_cuotas"], c[0]["fecha_compra"]) == ("100.00", 3, "2026-10-15")
+    assert [q["fecha"] for q in c[0]["cuotas"]] == ["2026-11-10", "2026-12-10", "2027-01-11"]
+    assert c[0]["cuotas"][2]["monto"] == "33.34"
+    assert client.get("/compras").status_code == 200
+
+
+def test_carga_fallida_del_todo_no_aparece_en_historial(client):
+    csrf = registrar(client)
+    FalsoFirefly.fallar_en = {1, 2, 3}
+    client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())
+    assert client.get("/api/compras").json()["compras"] == []
+
+
+def test_historial_marca_compra_incompleta(client):
+    csrf = registrar(client)
+    FalsoFirefly.fallar_en = {3}
+    client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())
+    c = client.get("/api/compras").json()["compras"][0]
+    assert (len(c["cuotas"]), c["n_cuotas"]) == (2, 3)
+
+
+def test_anular_borra_todas_las_cuotas_en_firefly(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    client.post("/api/cargar", headers=h, json=payload())
+    r = client.post(f"/api/compras/{payload()['batch_id']}/anular", headers=h).json()
+    assert (r["borradas"], r["completa"]) == (3, True)
+    assert sorted(FalsoFirefly.borradas) == ["101", "102", "103"]
+    assert client.get("/api/compras").json()["compras"] == []
+
+
+def test_anular_con_fallo_parcial_y_reintento(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    client.post("/api/cargar", headers=h, json=payload())
+    url = f"/api/compras/{payload()['batch_id']}/anular"
+    FalsoFirefly.fallar_borrado = {"102"}
+    r = client.post(url, headers=h).json()
+    assert (r["borradas"], r["completa"], r["errores"][0]["n"]) == (2, False, 2)
+    quedan = client.get("/api/compras").json()["compras"][0]["cuotas"]
+    assert [q["n"] for q in quedan] == [2]
+    FalsoFirefly.fallar_borrado = set()
+    r = client.post(url, headers=h).json()
+    assert (r["borradas"], r["completa"]) == (1, True)
+    assert client.get("/api/compras").json()["compras"] == []
+
+
+def test_anular_requiere_csrf_y_compra_existente(client):
+    csrf = registrar(client)
+    client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())
+    url = f"/api/compras/{payload()['batch_id']}/anular"
+    assert client.post(url).status_code == 403
+    assert client.post(f"/api/compras/{OTRO}/anular", headers={"X-CSRF-Token": csrf}).status_code == 404
+    assert client.post("/api/compras/no-es-uuid/anular", headers={"X-CSRF-Token": csrf}).status_code == 404
+    assert FalsoFirefly.borradas == []
+
+
+def test_un_usuario_no_ve_ni_anula_compras_de_otro(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    client.post("/api/cargar", headers=h, json=payload())
+    client.post("/api/usuarios", headers=h, json={"username": "ana", "password": PASS})
+    client.cookies.clear()
+    client.post("/login", data={"username": "ana", "password": PASS})
+    ha = {"X-CSRF-Token": csrf_de(client.get("/").text)}
+    assert client.get("/api/compras").json() == {"compras": []}
+    assert client.post(f"/api/compras/{payload()['batch_id']}/anular", headers=ha).status_code == 404
+    assert FalsoFirefly.borradas == []
+
+
+def test_migracion_de_base_anterior(client):
+    import sqlite3
+    from app import config, db
+    config.DB_PATH.unlink()
+    viejo = sqlite3.connect(config.DB_PATH)
+    viejo.execute("""CREATE TABLE batches (user_id INTEGER NOT NULL, batch_id TEXT NOT NULL, n INTEGER NOT NULL,
+        firefly_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (user_id, batch_id, n))""")
+    viejo.execute("INSERT INTO batches (user_id, batch_id, n, firefly_id) VALUES (1, 'x', 1, '7')")
+    viejo.commit()
+    viejo.close()
+    db.init_db()
+    with db.conexion() as c:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(batches)")}
+        assert {"fecha", "monto", "descripcion"} <= cols
+        assert c.execute("SELECT firefly_id FROM batches").fetchone()["firefly_id"] == "7"
+        c.execute("SELECT 1 FROM compras")

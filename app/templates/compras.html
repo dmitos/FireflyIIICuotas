@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Historial · Firefly Cuotas{% endblock %}
+{% block content %}
+<div class="stack ancho">
+  <section class="card">
+    <h1>Historial de compras en cuotas</h1>
+    <p class="hint">Compras cargadas desde esta app. «Anular» borra en Firefly III todas las cuotas de la compra.</p>
+    <label class="inline"><input id="ver-completadas" type="checkbox"> Mostrar también las ya pagadas por completo</label>
+    <p id="msg-historial" class="msg" hidden></p>
+  </section>
+  <div id="lista"></div>
+  <p id="vacio-historial" class="hint" hidden>No hay compras para mostrar.</p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/compras.js"></script>{% endblock %}

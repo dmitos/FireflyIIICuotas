@@ -288,6 +288,11 @@ def logout(user: dict = Depends(usuario_csrf)):
     return resp
 
 
+@app.get("/compras")
+def pagina_compras(request: Request, user: dict = Depends(usuario_actual)):
+    return render(request, "compras.html", user, vinculado=bool(user["token_enc"]))
+
+
 @app.get("/ajustes")
 def ajustes(request: Request, user: dict = Depends(usuario_actual)):
     with db.conexion() as c:
@@ -444,6 +449,7 @@ class CuotaIn(BaseModel):
 
 class CargaIn(BaseModel):
     batch_id: str
+    descripcion: str = Field(min_length=1, max_length=200)
     cuenta_id: str
     categoria_id: str | None = None
     presupuesto_id: str | None = None
@@ -492,6 +498,16 @@ def cargar(datos: CargaIn, user: dict = Depends(usuario_csrf)):
                ON CONFLICT(user_id, account_id) DO UPDATE SET cierre = excluded.cierre, pago = excluded.pago""",
             (user["id"], tarjeta["id"], datos.cierre, datos.pago),
         )
+        c.execute(
+            """INSERT INTO compras (user_id, batch_id, descripcion, cuenta_id, cuenta_nombre, moneda,
+                                    total, fecha_compra, n_cuotas) VALUES (?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(user_id, batch_id) DO UPDATE SET
+                 descripcion = excluded.descripcion, total = excluded.total,
+                 fecha_compra = excluded.fecha_compra, n_cuotas = excluded.n_cuotas""",
+            (user["id"], datos.batch_id, datos.descripcion.strip(), tarjeta["id"], tarjeta["nombre"],
+             tarjeta["moneda"], str(sum(x.monto for x in datos.cuotas)),
+             datos.fecha_compra.isoformat(), len(datos.cuotas)),
+        )
         hechas = {
             r["n"] for r in c.execute(
                 "SELECT n FROM batches WHERE user_id = ? AND batch_id = ?",
@@ -529,8 +545,10 @@ def cargar(datos: CargaIn, user: dict = Depends(usuario_csrf)):
                 continue
             with db.conexion() as c:
                 c.execute(
-                    "INSERT OR IGNORE INTO batches (user_id, batch_id, n, firefly_id) VALUES (?,?,?,?)",
-                    (user["id"], datos.batch_id, cuota.n, ff_id),
+                    """INSERT OR REPLACE INTO batches
+                       (user_id, batch_id, n, firefly_id, fecha, monto, descripcion) VALUES (?,?,?,?,?,?,?)""",
+                    (user["id"], datos.batch_id, cuota.n, ff_id, cuota.fecha.isoformat(),
+                     str(cuota.monto), cuota.descripcion.strip()),
                 )
             resultados.append({"n": cuota.n, "ok": True})
     finally:
@@ -542,3 +560,71 @@ def cargar(datos: CargaIn, user: dict = Depends(usuario_csrf)):
         "errores": sum(1 for r in resultados if not r["ok"]),
         "total": total,
     }
+
+
+# ── API: historial y anulación ────────────────────────────────────
+
+@app.get("/api/compras")
+def listar_compras(user: dict = Depends(usuario_actual)):
+    with db.conexion() as c:
+        compras = c.execute(
+            "SELECT * FROM compras WHERE user_id = ? ORDER BY fecha_compra DESC, created_at DESC",
+            (user["id"],),
+        ).fetchall()
+        cuotas = c.execute(
+            "SELECT batch_id, n, fecha, monto, descripcion FROM batches "
+            "WHERE user_id = ? AND fecha IS NOT NULL ORDER BY batch_id, n",
+            (user["id"],),
+        ).fetchall()
+    por_compra: dict[str, list[dict]] = {}
+    for q in cuotas:
+        por_compra.setdefault(q["batch_id"], []).append(
+            {"n": q["n"], "fecha": q["fecha"], "monto": q["monto"], "descripcion": q["descripcion"]}
+        )
+    return {"compras": [
+        {
+            "batch_id": k["batch_id"], "descripcion": k["descripcion"], "tarjeta": k["cuenta_nombre"],
+            "moneda": k["moneda"], "total": k["total"], "fecha_compra": k["fecha_compra"],
+            "n_cuotas": k["n_cuotas"], "cuotas": por_compra[k["batch_id"]],
+        }
+        for k in compras
+        if k["batch_id"] in por_compra  # una carga que falló del todo no se lista
+    ]}
+
+
+@app.post("/api/compras/{batch_id}/anular")
+def anular_compra(batch_id: str, user: dict = Depends(usuario_csrf)):
+    try:
+        batch_id = str(uuid.UUID(batch_id))
+    except ValueError:
+        raise HTTPException(404, "Compra no encontrada")
+    with db.conexion() as c:
+        if not c.execute("SELECT 1 FROM compras WHERE user_id = ? AND batch_id = ?",
+                         (user["id"], batch_id)).fetchone():
+            raise HTTPException(404, "Compra no encontrada")
+        filas = c.execute(
+            "SELECT n, firefly_id FROM batches WHERE user_id = ? AND batch_id = ? ORDER BY n",
+            (user["id"], batch_id),
+        ).fetchall()
+
+    ff = cliente_firefly(user)
+    borradas, errores = 0, []
+    try:
+        for f in filas:
+            try:
+                if f["firefly_id"]:
+                    ff.borrar_transaccion(f["firefly_id"])
+            except FireflyError as e:
+                errores.append({"n": f["n"], "error": str(e)})
+                continue
+            with db.conexion() as c:
+                c.execute("DELETE FROM batches WHERE user_id = ? AND batch_id = ? AND n = ?",
+                          (user["id"], batch_id, f["n"]))
+            borradas += 1
+    finally:
+        ff.close()
+
+    if not errores:
+        with db.conexion() as c:
+            c.execute("DELETE FROM compras WHERE user_id = ? AND batch_id = ?", (user["id"], batch_id))
+    return {"borradas": borradas, "errores": errores, "completa": not errores}

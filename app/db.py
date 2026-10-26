@@ -27,20 +27,47 @@ CREATE TABLE IF NOT EXISTS card_settings (
     PRIMARY KEY (user_id, account_id)
 );
 CREATE TABLE IF NOT EXISTS batches (
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    batch_id   TEXT NOT NULL,
-    n          INTEGER NOT NULL,
-    firefly_id TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    batch_id    TEXT NOT NULL,
+    n           INTEGER NOT NULL,
+    firefly_id  TEXT,
+    fecha       TEXT,
+    monto       TEXT,
+    descripcion TEXT,
+    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, batch_id, n)
 );
+CREATE TABLE IF NOT EXISTS compras (
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    batch_id      TEXT NOT NULL,
+    descripcion   TEXT NOT NULL,
+    cuenta_id     TEXT NOT NULL,
+    cuenta_nombre TEXT NOT NULL,
+    moneda        TEXT NOT NULL,
+    total         TEXT NOT NULL,
+    fecha_compra  TEXT NOT NULL,
+    n_cuotas      INTEGER NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, batch_id)
+);
 """
+
+# Columnas agregadas después de la primera versión: (tabla, columna, tipo)
+MIGRACIONES = [
+    ("batches", "fecha", "TEXT"),
+    ("batches", "monto", "TEXT"),
+    ("batches", "descripcion", "TEXT"),
+]
 
 
 def init_db():
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     with conexion() as db:
         db.executescript(SCHEMA)
+        for tabla, columna, tipo in MIGRACIONES:
+            existentes = {r["name"] for r in db.execute(f"PRAGMA table_info({tabla})")}
+            if columna not in existentes:
+                db.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
 
 
 @contextmanager

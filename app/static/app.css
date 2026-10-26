@@ -62,3 +62,15 @@ dt { color: var(--muted); } dd { margin: 0; font-weight: 600; word-break: break-
 .fila-ok td { background: var(--ok-bg); } .fila-error td { background: var(--err-bg); }
 .usuarios { list-style: none; padding: 0; margin: 0 0 .5rem; }
 .usuarios li { padding: .35rem 0; border-bottom: 1px solid var(--border); display: flex; gap: .75rem; align-items: center; }
+.stack.ancho { max-width: 860px; }
+label.inline { display: flex; align-items: center; gap: .5rem; font-weight: 400; }
+label.inline input { width: auto; margin: 0; }
+.compra { margin-top: 1rem; }
+.compra-cab { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.compra-cab h2 { margin: 0; }
+.compra-cab p { margin: .1rem 0 0; }
+.compra-total { font-weight: 700; font-size: 1.1rem; white-space: nowrap; }
+details { margin-top: .5rem; }
+summary { cursor: pointer; color: var(--accent); }
+.cuota-paga td { color: var(--muted); }
+button.peligro { color: var(--err); border-color: var(--err); }
