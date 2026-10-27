@@ -4,7 +4,7 @@ const msg = $("#msg-proyeccion"), tabla = $("#tabla-proyeccion"), graficos = $("
 const MESES_MAX = 12;       // se pide siempre este rango: el selector solo recorta, así los colores no cambian
 const ALTO = 260, MARGEN = { izq: 44, der: 8, arriba: 12, abajo: 34 };
 const SVG = "http://www.w3.org/2000/svg";
-let proy = null;
+let proy = null, compras = [];
 
 function hoyISO() {
   const d = new Date();
@@ -26,8 +26,8 @@ function svg(tag, attrs = {}) {
 
 // El color sigue a la tarjeta, no a su posición: se asigna por id y no cambia al filtrar.
 // Más allá de 8 tarjetas no se inventan tonos: el resto queda en gris (la leyenda y la tabla las distinguen).
-function colorDe(p) {
-  const ids = p.tarjetas.map((t) => t.id).sort((a, b) => Number(a) - Number(b));
+function colorDe(ids) {
+  ids = [...new Set(ids)].sort((a, b) => Number(a) - Number(b));
   return (id) => {
     const i = ids.indexOf(id);
     return i < 8 ? `var(--serie-${i + 1})` : "var(--serie-otra)";
@@ -203,6 +203,128 @@ function graficoMoneda(p, moneda, color) {
   return caja;
 }
 
+// ── Gantt: cuándo termina cada compra ─────────────────────────────
+const FILA = 24, BARRA = 12, CAB = 34;
+
+function ganttCompras(p, color) {
+  const hoy = hoyISO();
+  const filas = compras
+    .map((c) => ({
+      c,
+      pendientes: c.cuotas.filter((q) => q.fecha >= hoy),
+      fin: c.cuotas.reduce((a, q) => (q.fecha > a ? q.fecha : a), ""),
+    }))
+    .filter((f) => f.pendientes.some((q) => p.meses.includes(q.fecha.slice(0, 7))))
+    .sort((a, b) => a.fin.localeCompare(b.fin) || a.c.descripcion.localeCompare(b.c.descripcion));
+  if (!filas.length) return null;
+
+  const caja = el("section", undefined, "grafico");
+  caja.append(el("h2", "Cuándo termina cada compra"));
+  caja.append(el("p", "Cada casilla es una cuota pendiente en su mes; la línea marca hoy. Las compras que terminan antes quedan arriba.", "hint"));
+  const tarjetas = [...new Map(filas.map((f) => [f.c.cuenta_id, f.c.tarjeta])).entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
+  if (tarjetas.length > 1) {
+    const leyenda = el("ul", undefined, "leyenda");
+    for (const [id, nombre] of tarjetas) {
+      const li = el("li");
+      const sw = el("span", undefined, "sw");
+      sw.style.background = color(id);
+      li.append(sw, nombre);
+      leyenda.append(li);
+    }
+    caja.append(leyenda);
+  }
+  const lienzo = el("div", undefined, "lienzo");
+  const tip = el("div", undefined, "tip");
+  tip.hidden = true;
+  caja.append(lienzo, tip);
+
+  const dibujar = () => {
+    const ancho = Math.max(lienzo.clientWidth, 280);
+    const xEtiq = Math.round(Math.min(170, Math.max(96, ancho * 0.32)));
+    const x0 = xEtiq, x1 = ancho - 8, alto = CAB + filas.length * FILA + 6;
+    const slot = (x1 - x0) / p.meses.length;
+    const maxChars = Math.floor((xEtiq - 8) / 6.4);
+
+    const s = svg("svg", { width: ancho, height: alto, role: "img",
+      "aria-label": "Cronograma de cuotas pendientes por compra; los datos están en la tabla" });
+    p.meses.forEach((m, i) => {
+      const x = x0 + slot * i;
+      s.append(svg("line", { x1: x, x2: x, y1: CAB - 6, y2: alto, class: "grilla" }));
+      const { corto, anio } = etiquetaMes(m, i);
+      const lm = svg("text", { x: x + slot / 2, y: 14, "text-anchor": "middle", class: "tick" });
+      lm.textContent = corto;
+      s.append(lm);
+      if (anio) {
+        const la = svg("text", { x: x + slot / 2, y: 27, "text-anchor": "middle", class: "tick" });
+        la.textContent = anio;
+        s.append(la);
+      }
+    });
+    s.append(svg("line", { x1: x0, x2: x1, y1: CAB - 6, y2: CAB - 6, class: "eje" }));
+
+    filas.forEach((f, r) => {
+      const y = CAB + r * FILA;
+      const nombre = f.c.descripcion;
+      const et = svg("text", { x: 0, y: y + FILA / 2 + 4, class: "gantt-et" });
+      et.textContent = nombre.length > maxChars ? nombre.slice(0, maxChars - 1) + "…" : nombre;
+      const titulo = svg("title");
+      titulo.textContent = nombre;
+      et.append(titulo);
+      s.append(et);
+
+      const restantes = f.pendientes.length;
+      let sigue = false;
+      for (const q of f.pendientes) {
+        const i = p.meses.indexOf(q.fecha.slice(0, 7));
+        if (i < 0) { sigue = true; continue; }
+        const x = x0 + slot * i, cx = x + slot / 2;
+        const g = svg("g", { tabindex: 0, class: "col",
+          "aria-label": `${nombre}: cuota ${q.n}/${f.c.n_cuotas}, ${nombreMes(q.fecha.slice(0, 7))}, ${f.c.moneda} ${formatoMonto(q.monto)}` });
+        g.append(svg("rect", { x, y, width: slot, height: FILA, class: "hit" }));
+        g.append(svg("rect", { x: x + 1, y: y + (FILA - BARRA) / 2, width: Math.max(slot - 2, 1), height: BARRA, rx: 3,
+          fill: color(f.c.cuenta_id) }));
+
+        const mostrar = () => {
+          s.querySelectorAll(".col").forEach((o) => o.classList.toggle("activa", o === g));
+          tip.replaceChildren(el("strong", nombre));
+          const fila = el("div", undefined, "tip-fila");
+          const llave = el("span", undefined, "llave");
+          llave.style.background = color(f.c.cuenta_id);
+          fila.append(llave, el("b", `${f.c.moneda} ${formatoMonto(q.monto)}`),
+            el("span", `cuota ${q.n}/${f.c.n_cuotas} · ${nombreMes(q.fecha.slice(0, 7))}`));
+          tip.append(fila, el("div", `${f.c.tarjeta} · faltan ${restantes} cuota${restantes === 1 ? "" : "s"} · termina ${nombreMes(f.fin.slice(0, 7))}`, "tip-total"));
+          tip.hidden = false;
+          tip.style.left = `${Math.min(Math.max(cx - tip.offsetWidth / 2, 0), ancho - tip.offsetWidth)}px`;
+          tip.style.top = `${lienzo.offsetTop + y + FILA + 2}px`;
+        };
+        const ocultar = () => { tip.hidden = true; g.classList.remove("activa"); };
+        g.addEventListener("pointerenter", mostrar);
+        g.addEventListener("pointerleave", ocultar);
+        g.addEventListener("focus", mostrar);
+        g.addEventListener("blur", ocultar);
+        s.append(g);
+      }
+      if (sigue) {
+        const t = svg("text", { x: x1 - 2, y: y + FILA / 2 + 4, "text-anchor": "end", class: "tick" });
+        t.textContent = "›";
+        s.append(t);
+      }
+    });
+
+    const ahora = new Date(), dias = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 0).getDate();
+    const xHoy = x0 + slot * ((ahora.getDate() - 1) / dias);
+    s.append(svg("line", { x1: xHoy, x2: xHoy, y1: CAB - 6, y2: alto, class: "hoy" }));
+    lienzo.replaceChildren(s);
+  };
+
+  dibujar();
+  let anchoPrevio = lienzo.clientWidth;
+  new ResizeObserver(() => {
+    if (lienzo.clientWidth !== anchoPrevio) { anchoPrevio = lienzo.clientWidth; dibujar(); }
+  }).observe(lienzo);
+  return caja;
+}
+
 function pintar() {
   const p = recortar(proy, Number($("#meses").value));
   const hay = p.tarjetas.length > 0;
@@ -211,8 +333,10 @@ function pintar() {
   $("#vacio-proyeccion").hidden = hay;
   graficos.replaceChildren();
   if (!hay) return;
-  const color = colorDe(proy);
+  const color = colorDe([...proy.tarjetas.map((t) => t.id), ...compras.map((c) => c.cuenta_id)]);
   graficos.append(...p.monedas.map((mo) => graficoMoneda(p, mo, color)));
+  const gantt = ganttCompras(p, color);
+  if (gantt) graficos.append(gantt);
   pintarTabla(p);
 }
 
@@ -223,6 +347,11 @@ async function cargar() {
   } catch (e) {
     mostrar(msg, e.message, "error");
     return;
+  }
+  try {
+    compras = (await api("/api/compras")).compras;
+  } catch {
+    compras = []; // el cronograma es un extra: sin él quedan los gráficos de montos
   }
   pintar();
 }

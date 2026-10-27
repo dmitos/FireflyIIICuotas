@@ -132,6 +132,8 @@ td.total { font-weight: 600; }
 .tip-fila span:last-child { color: var(--muted); }
 .llave { width: .9rem; height: 3px; border-radius: 2px; display: inline-block; }
 .tip-total { margin-top: .25rem; padding-top: .25rem; border-top: 1px solid var(--border); font-weight: 600; }
+.lienzo .gantt-et { fill: var(--text); font-size: 12px; }
+.lienzo .hoy { stroke: var(--text); stroke-width: 1; opacity: .55; }
 #impacto { margin-top: 1rem; }
 #impacto h2 { margin-top: 0; }
 tr.pico td { font-weight: 600; background: var(--warn-bg); }

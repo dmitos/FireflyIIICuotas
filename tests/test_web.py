@@ -246,6 +246,7 @@ def test_historial_lista_la_compra_cargada(client):
     assert len(c) == 1
     assert (c[0]["descripcion"], c[0]["tarjeta"], c[0]["moneda"]) == ("TV", "BBVA", "UYU")
     assert (c[0]["total"], c[0]["n_cuotas"], c[0]["fecha_compra"]) == ("100.00", 3, "2026-10-15")
+    assert c[0]["cuenta_id"] == "5"
     assert [q["fecha"] for q in c[0]["cuotas"]] == ["2026-11-10", "2026-12-10", "2027-01-11"]
     assert c[0]["cuotas"][2]["monto"] == "33.34"
     assert client.get("/compras").status_code == 200

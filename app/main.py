@@ -589,6 +589,7 @@ def listar_compras(user: dict = Depends(usuario_actual)):
     return {"compras": [
         {
             "batch_id": k["batch_id"], "descripcion": k["descripcion"], "tarjeta": k["cuenta_nombre"],
+            "cuenta_id": k["cuenta_id"],
             "moneda": k["moneda"], "total": k["total"], "fecha_compra": k["fecha_compra"],
             "n_cuotas": k["n_cuotas"], "cuotas": por_compra[k["batch_id"]],
         }
