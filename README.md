@@ -23,12 +23,13 @@ Si tu Firefly III corre en Docker en el mismo equipo, `FIREFLY_NETWORK` (en `.en
 
 Cada cuota se fecha el **día de pago** del mes en que pagás el resumen que la incluye, para que los reportes de Firefly muestren el gasto en el mes en que sale la plata. La fecha real de la compra queda en el campo *book date*.
 
-- Compra **antes** del día de cierre → entra en el resumen de ese mes, que se paga el mes siguiente.
-- Compra **desde** el día de cierre → entra en el resumen del mes siguiente, que se paga dos meses después.
+- Compra **antes** del día de cierre → entra en el resumen de ese mes. Compra **desde** el día de cierre → entra en el resumen del mes siguiente.
+- El resumen se paga el **primer día de pago posterior a su cierre**: si el día de pago es mayor que el de cierre (cierre 5, pago 6) se paga el mismo mes; si es igual o menor (cierre 26, pago 10) se paga el mes siguiente.
 - Cada cuota siguiente se paga un mes después de la anterior.
 - Si el mes destino es más corto que el día pedido, se usa su último día.
 
-Ejemplo (cierre 26, pago 10, 3 cuotas): compra 15/10/2026 → 10/11, 10/12, 10/01. Compra 30/10/2026 → 10/12, 10/01, 10/02.
+Ejemplos (cierre 26, pago 10, 3 cuotas): compra 15/10/2026 → 10/11, 10/12, 10/01. Compra 30/10/2026 → 10/12, 10/01, 10/02.
+Con cierre 5 y pago 6, 2 cuotas: compra 07/10/2026 → 06/11, 06/12.
 
 **Montos:** admiten los decimales de la moneda de la tarjeta (los toma de Firefly). El total se divide en partes iguales de la unidad mínima y el resto se suma a la última cuota, así la suma siempre coincide con el total.
 

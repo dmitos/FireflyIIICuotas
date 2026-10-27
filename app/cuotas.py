@@ -17,13 +17,16 @@ def calcular_fechas(fecha_compra: date, dia_cierre: int, dia_pago: int, cantidad
     """
     Cada cuota se fecha el día de pago del mes en que se paga el resumen que la incluye.
     Si la compra es antes del día de cierre, entra en el resumen de ese mes; si es desde
-    el cierre en adelante, entra en el del mes siguiente. El resumen se paga el mes
-    posterior a su cierre, y cada cuota siguiente se paga un mes después.
+    el cierre en adelante, entra en el del mes siguiente. El resumen se paga el primer día
+    de pago posterior a su cierre: el mismo mes si el día de pago es mayor que el de cierre
+    (cierre 5, pago 6), el mes siguiente si no (cierre 26, pago 10). Cada cuota siguiente
+    se paga un mes después.
     """
     cierre = min(dia_cierre, monthrange(fecha_compra.year, fecha_compra.month)[1])
     meses_hasta_resumen = 0 if fecha_compra.day < cierre else 1
+    meses_hasta_pago = 0 if dia_pago > dia_cierre else 1
     return [
-        sumar_meses(fecha_compra, meses_hasta_resumen + 1 + i, dia_pago)
+        sumar_meses(fecha_compra, meses_hasta_resumen + meses_hasta_pago + i, dia_pago)
         for i in range(cantidad)
     ]
 

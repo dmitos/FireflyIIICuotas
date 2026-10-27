@@ -28,8 +28,20 @@ def test_cierre_31_en_mes_corto():
 
 
 def test_dia_de_pago_31_se_ajusta_al_mes():
+    # pago 31 > cierre 20: el resumen de enero se paga el 31/01 y después se ajusta al largo de cada mes
     assert calcular_fechas(date(2026, 1, 5), 20, 31, 3) == [
-        date(2026, 2, 28), date(2026, 3, 31), date(2026, 4, 30)]
+        date(2026, 1, 31), date(2026, 2, 28), date(2026, 3, 31)]
+
+
+def test_pago_posterior_al_cierre_se_paga_el_mismo_mes():
+    # tarjeta con cierre 5 y pago 6: compra 7/10 va al resumen que cierra el 5/11 y se paga el 6/11
+    assert calcular_fechas(date(2026, 10, 7), 5, 6, 2) == [date(2026, 11, 6), date(2026, 12, 6)]
+    # compra antes del cierre: el resumen cierra el 5/10 y se paga el 6/10
+    assert calcular_fechas(date(2026, 10, 4), 5, 6, 1) == [date(2026, 10, 6)]
+
+
+def test_pago_igual_al_cierre_se_paga_el_mes_siguiente():
+    assert calcular_fechas(date(2026, 10, 4), 10, 10, 1) == [date(2026, 11, 10)]
 
 
 def test_cambio_de_anio():
