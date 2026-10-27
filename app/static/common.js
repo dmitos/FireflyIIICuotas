@@ -33,6 +33,17 @@ async function api(path, { method = "GET", body } = {}) {
   return data;
 }
 
+function nombreMes(ym) {
+  const [a, m] = ym.split("-").map(Number);
+  const t = new Date(a, m - 1, 1).toLocaleDateString("es", { month: "long", year: "numeric" });
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function formatoMonto(monto) {
+  const dec = (String(monto).split(".")[1] || "").length;
+  return Number(monto).toLocaleString("es-UY", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+}
+
 function mostrar(el, texto, tipo) {
   el.textContent = texto;
   el.className = "msg " + (tipo || "");

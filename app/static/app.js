@@ -6,7 +6,10 @@ const estado = {
   editado: false,     // el usuario tocó filas a mano
   batchId: uuid(),
   seq: 0,             // para descartar respuestas viejas de preview
+  proy: null,         // cuotas ya cargadas por mes y tarjeta (para el aviso de impacto)
 };
+
+const MESES_IMPACTO = 12;
 
 const campos = {
   tarjeta: $("#tarjeta"), categoria: $("#categoria"), presupuesto: $("#presupuesto"),
@@ -55,6 +58,7 @@ async function cargarDatos(refrescar = false) {
   llenarDatalist("#dl-destinos", d.destinos);
   campos.fecha.value ||= hoyISO();
   alElegirTarjeta();
+  cargarProyeccion();
 }
 
 function alElegirTarjeta() {
@@ -150,11 +154,70 @@ function pintarTabla() {
     cuerpo.append(tr);
   });
   actualizarSuma();
+  actualizarImpacto();
   $("#btn-revisar").disabled = !hay;
 }
 
 function marcarEditado() {
   estado.editado = true;
+  actualizarImpacto();
+}
+
+// ── impacto en las cuotas de los próximos meses ───────────────────
+async function cargarProyeccion() {
+  try {
+    estado.proy = await api(`/api/proyeccion?meses=${MESES_IMPACTO}&desde=${hoyISO()}`);
+  } catch {
+    estado.proy = null; // el aviso es opcional: sin proyección simplemente no se muestra
+  }
+  actualizarImpacto();
+}
+
+function actualizarImpacto() {
+  const panel = $("#impacto"), t = tarjetaActual(), p = estado.proy, hoy = hoyISO();
+  const dec = t?.decimales ?? 2, factor = 10 ** dec;
+  const aTexto = (unidades) => formatoMonto((unidades / factor).toFixed(dec));
+
+  const nuevas = {};
+  for (const f of estado.filas) {
+    const monto = Math.round((Number(f.monto) || 0) * factor);
+    if (!f.fecha || f.fecha < hoy || monto <= 0) continue;
+    const mes = f.fecha.slice(0, 7);
+    nuevas[mes] = (nuevas[mes] || 0) + monto;
+  }
+  const meses = p ? p.meses.filter((m) => nuevas[m]) : [];
+  panel.hidden = !t || meses.length === 0;
+  if (panel.hidden) return;
+
+  const filas = meses.map((m) => {
+    const previo = Math.round(Number(p.montos[m][t.id] || 0) * factor);
+    return { mes: m, previo, nuevo: nuevas[m], total: previo + nuevas[m] };
+  });
+  const pico = filas.reduce((a, f) => (f.total > a.total ? f : a));
+  const primera = filas[0];
+
+  $("#impacto-resumen").textContent =
+    `Con esta compra, en ${nombreMes(primera.mes)} pagás ${t.moneda} ${aTexto(primera.total)} en cuotas` +
+    (primera.previo ? ` (antes ${aTexto(primera.previo)})` : "") +
+    (pico !== primera ? `. El mes más cargado sería ${nombreMes(pico.mes)}: ${t.moneda} ${aTexto(pico.total)}.` : ".");
+
+  const cuerpo = $("#tabla-impacto tbody");
+  cuerpo.replaceChildren(...filas.map((f) => {
+    const tr = document.createElement("tr");
+    if (f === pico && filas.length > 1) tr.className = "pico";
+    [nombreMes(f.mes), aTexto(f.previo), aTexto(f.nuevo), aTexto(f.total)].forEach((txt, i) => {
+      const td = document.createElement("td");
+      td.textContent = txt;
+      if (i) td.className = "num";
+      tr.append(td);
+    });
+    return tr;
+  }));
+
+  const fuera = Object.keys(nuevas).filter((m) => !p.meses.includes(m)).length;
+  const mas = $("#impacto-mas");
+  mas.hidden = fuera === 0;
+  mas.textContent = `La compra tiene cuotas en ${fuera} mes(es) más allá de los próximos ${MESES_IMPACTO}.`;
 }
 
 function actualizarSuma() {

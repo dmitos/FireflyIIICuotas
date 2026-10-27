@@ -96,3 +96,6 @@ button.peligro { color: var(--err); border-color: var(--err); }
 th.num, td.num { text-align: right; }
 td.vacio { color: var(--muted); }
 td.total { font-weight: 600; }
+#impacto { margin-top: 1rem; }
+#impacto h2 { margin-top: 0; }
+tr.pico td { font-weight: 600; background: var(--warn-bg); }
