@@ -96,6 +96,42 @@ button.peligro { color: var(--err); border-color: var(--err); }
 th.num, td.num { text-align: right; }
 td.vacio { color: var(--muted); }
 td.total { font-weight: 600; }
+/* Gráfico de proyección: paleta categórica validada (ver dataviz); colores por tarjeta */
+:root {
+  --serie-1: #2a78d6; --serie-2: #eb6834; --serie-3: #1baf7a; --serie-4: #eda100;
+  --serie-5: #e87ba4; --serie-6: #008300; --serie-7: #6250d6; --serie-8: #e34948; --serie-otra: #898781;
+  --grilla: #e1e0d9; --eje: #c3c2b7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --serie-1: #3987e5; --serie-2: #d95926; --serie-3: #199e70; --serie-4: #c98500;
+    --serie-5: #d55181; --serie-6: #008300; --serie-7: #9085e9; --serie-8: #e66767;
+    --grilla: #2c2c2a; --eje: #383835;
+  }
+}
+.grafico { margin: 1rem 0; position: relative; }
+.grafico h2 { margin-top: 0; }
+.leyenda { list-style: none; display: flex; flex-wrap: wrap; gap: .25rem 1rem; padding: 0; margin: 0 0 .5rem; font-size: .9rem; color: var(--muted); }
+.leyenda li { display: flex; align-items: center; gap: .4rem; }
+.sw { width: .75rem; height: .75rem; border-radius: 2px; display: inline-block; }
+.lienzo svg { display: block; }
+.lienzo .grilla { stroke: var(--grilla); stroke-width: 1; }
+.lienzo .eje { stroke: var(--eje); stroke-width: 1; }
+.lienzo .tick { fill: var(--muted); font-size: 11px; }
+.lienzo .valor { fill: var(--text); font-size: 11px; font-weight: 600; }
+.lienzo .hit { fill: transparent; }
+.lienzo .col { outline: none; }
+.lienzo .col.activa .hit, .lienzo .col:focus-visible .hit { fill: var(--bg); }
+.lienzo .col path, .lienzo .col rect:not(.hit) { stroke: var(--card); stroke-width: 0; }
+.tip { position: absolute; top: 2.2rem; z-index: 5; pointer-events: none; min-width: 10rem; padding: .5rem .65rem;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: .85rem;
+  box-shadow: 0 4px 14px rgb(0 0 0 / .15); }
+.tip strong { display: block; margin-bottom: .25rem; }
+.tip-fila { display: flex; align-items: center; gap: .45rem; }
+.tip-fila b { font-weight: 600; }
+.tip-fila span:last-child { color: var(--muted); }
+.llave { width: .9rem; height: 3px; border-radius: 2px; display: inline-block; }
+.tip-total { margin-top: .25rem; padding-top: .25rem; border-top: 1px solid var(--border); font-weight: 600; }
 #impacto { margin-top: 1rem; }
 #impacto h2 { margin-top: 0; }
 tr.pico td { font-weight: 600; background: var(--warn-bg); }
