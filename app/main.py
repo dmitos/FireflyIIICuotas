@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 
-from . import config, cuotas, db, proyeccion, security, sincronizar
+from . import config, cuotas, db, importar, proyeccion, security, sincronizar
 from .firefly import Firefly, FireflyError, normalizar_url
 
 BASE = Path(__file__).parent
@@ -643,7 +643,7 @@ def listar_compras(user: dict = Depends(usuario_actual)):
             "batch_id": k["batch_id"], "descripcion": k["descripcion"], "tarjeta": k["cuenta_nombre"],
             "cuenta_id": k["cuenta_id"],
             "moneda": k["moneda"], "total": k["total"], "fecha_compra": k["fecha_compra"],
-            "n_cuotas": k["n_cuotas"], "cuotas": por_compra[k["batch_id"]],
+            "n_cuotas": k["n_cuotas"], "importada": bool(k["importada"]), "cuotas": por_compra[k["batch_id"]],
         }
         for k in compras
         if k["batch_id"] in por_compra  # una carga que falló del todo no se lista
@@ -669,6 +669,80 @@ def api_proyeccion(
             (user["id"], desde.isoformat(), proyeccion.fin_exclusivo(desde, meses).isoformat()),
         ).fetchall()
     return {**proyeccion.proyectar([dict(f) for f in filas], desde, meses), "topes": topes_usuario(user["id"])}
+
+
+class BuscarIn(BaseModel):
+    desde: date  # se buscan las cuotas con fecha desde este día hasta el final (sin cortar compras por la mitad)
+
+    @field_validator("desde")
+    @classmethod
+    def _razonable(cls, v):
+        if v.year < 2000:
+            raise ValueError("La fecha es demasiado antigua")
+        return v
+
+
+class ImportarIn(BuscarIn):
+    # cada clave son los ids de Firefly de una compra, separados por «|» (el usuario puede haber unido grupos)
+    claves: list[str] = Field(min_length=1, max_length=500)
+
+
+def gastos_importables(user: dict, desde: date) -> tuple[dict, list[dict]]:
+    """Tarjetas y gastos de Firefly con patrón de cuota que la app todavía no conoce."""
+    tarjetas = {t["id"]: t for t in lookups_usuario(user)["tarjetas"]}
+    ff = cliente_firefly(user)
+    try:
+        gastos = ff.listar_gastos(desde.isoformat(), cuotas.sumar_meses(desde, config.MAX_CUOTAS, desde.day).isoformat())
+    except FireflyError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        ff.close()
+    with db.conexion() as c:
+        conocidos = {r["firefly_id"] for r in c.execute(
+            "SELECT firefly_id FROM batches WHERE user_id = ? AND firefly_id IS NOT NULL", (user["id"],))}
+    return tarjetas, [g for g in gastos if g["id"] not in conocidos]
+
+
+@app.post("/api/importar/buscar")
+def buscar_importables(datos: BuscarIn, user: dict = Depends(usuario_csrf)):
+    tarjetas, gastos = gastos_importables(user, datos.desde)
+    return {"grupos": importar.agrupar(gastos, tarjetas)}
+
+
+@app.post("/api/importar")
+def importar_compras(datos: ImportarIn, user: dict = Depends(usuario_csrf)):
+    """Importa los grupos elegidos. Se vuelven a calcular acá: del navegador solo se aceptan las claves."""
+    tarjetas, gastos = gastos_importables(user, datos.desde)
+    cands = importar.candidatas(gastos, tarjetas)
+    elegidos, usadas = [], set()
+    for clave in dict.fromkeys(datos.claves):
+        ids = clave.split("|")
+        if usadas & set(ids):
+            raise HTTPException(400, "Una cuota está en más de una compra")
+        try:
+            elegidos.append(importar.armar(ids, cands, tarjetas))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        usadas |= set(ids)
+    importadas = cuotas_importadas = 0
+    with db.conexion() as c:
+        for g in elegidos:
+            batch = str(uuid.uuid4())
+            qs = g["cuotas"]
+            c.execute(
+                """INSERT INTO compras (user_id, batch_id, descripcion, cuenta_id, cuenta_nombre, moneda,
+                                        total, fecha_compra, n_cuotas, importada) VALUES (?,?,?,?,?,?,?,?,?,1)""",
+                (user["id"], batch, g["descripcion"], g["cuenta_id"], g["cuenta_nombre"], g["moneda"],
+                 str(sum(Decimal(q["monto"]) for q in qs)), qs[0]["fecha"], g["n_cuotas"]),
+            )
+            for q in qs:
+                c.execute(
+                    "INSERT INTO batches (user_id, batch_id, n, firefly_id, fecha, monto, descripcion) VALUES (?,?,?,?,?,?,?)",
+                    (user["id"], batch, q["n"], q["id"], q["fecha"], q["monto"], q["descripcion"]),
+                )
+            importadas += 1
+            cuotas_importadas += len(qs)
+    return {"compras": importadas, "cuotas": cuotas_importadas}
 
 
 class SincronizarIn(BaseModel):

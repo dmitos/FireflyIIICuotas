@@ -45,6 +45,12 @@ class FalsoFirefly:
         FalsoFirefly.creadas.append(tx)
         return str(100 + n)
 
+    gastos: list[dict] = []   # lo que "hay" cargado a mano en Firefly
+
+    def listar_gastos(self, desde, hasta):
+        FalsoFirefly.rango = (desde, hasta)
+        return FalsoFirefly.gastos
+
     def obtener_transaccion(self, ff_id):
         if ff_id in FalsoFirefly.fallar_lectura:
             raise FireflyError("Firefly III respondió con error 500")
@@ -74,6 +80,7 @@ def client(monkeypatch):
     FalsoFirefly.fallar_borrado = set()
     FalsoFirefly.remotas = {}
     FalsoFirefly.fallar_lectura = set()
+    FalsoFirefly.gastos = []
     monkeypatch.setattr(main, "Firefly", FalsoFirefly)
     with TestClient(main.app, base_url="http://testserver") as c:
         yield c
@@ -493,3 +500,69 @@ def test_sincronizar_requiere_csrf_y_aisla_usuarios(client):
     cargar_tv(client, registrar(client))
     assert client.post("/api/sincronizar", json={"desde": "2026-11-01"}).status_code in (400, 403)
     assert client.post(f"/api/compras/{payload()['batch_id']}/aceptar-firefly").status_code in (400, 403)
+
+
+def gasto_a_mano(id_, n, total, fecha, monto="50.00", desc="Compras temu"):
+    return {"id": str(id_), "fecha": fecha, "monto": monto + "0000", "cuenta_id": "5",
+            "descripcion": f"{desc} - Cuota {n}/{total}"}
+
+
+def test_importar_busca_agrupa_e_importa_solo_lo_marcado(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    FalsoFirefly.gastos = [gasto_a_mano(501, 1, 2, "2026-11-10"), gasto_a_mano(502, 2, 2, "2026-12-10"),
+                           gasto_a_mano(503, 3, 3, "2027-01-10", desc="Otra", monto="20.00")]
+    r = client.post("/api/importar/buscar", headers=h, json={"desde": "2026-11-01"}).json()
+    assert FalsoFirefly.rango == ("2026-11-01", "2036-11-01")
+    assert sorted(g["clave"] for g in r["grupos"]) == ["501|502", "503"]
+
+    r = client.post("/api/importar", headers=h, json={"desde": "2026-11-01", "claves": ["501|502"]}).json()
+    assert (r["compras"], r["cuotas"]) == (1, 2)
+    (c,) = client.get("/api/compras").json()["compras"]
+    assert (c["descripcion"], c["importada"], c["n_cuotas"], c["total"], c["fecha_compra"]) == (
+        "Compras temu", True, 2, "100.00", "2026-11-10")
+    assert [(q["n"], q["fecha"], q["monto"]) for q in c["cuotas"]] == [(1, "2026-11-10", "50.00"), (2, "2026-12-10", "50.00")]
+    assert client.get("/api/proyeccion?meses=3&desde=2026-11-01").json()["totales"]["2026-12"] == {"UYU": "50.00"}
+
+    # lo ya importado no vuelve a ofrecerse
+    otra = client.post("/api/importar/buscar", headers=h, json={"desde": "2026-11-01"}).json()["grupos"]
+    assert [g["clave"] for g in otra] == ["503"]
+
+
+def test_importar_ignora_claves_inventadas_y_no_toca_las_cargadas_por_la_app(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.gastos = [gasto_a_mano(101, 1, 3, "2026-11-10", "33.33", "TV")]  # ya es de la app
+    assert client.post("/api/importar/buscar", headers=h, json={"desde": "2026-11-01"}).json()["grupos"] == []
+    r = client.post("/api/importar", headers=h, json={"desde": "2026-11-01", "claves": ["999"]})
+    assert r.status_code == 400
+    r = client.post("/api/importar", headers=h, json={"desde": "2026-11-01", "claves": ["101"]})  # id que ya es de la app
+    assert r.status_code == 400
+    assert len(client.get("/api/compras").json()["compras"]) == 1
+
+
+def test_importar_requiere_csrf_y_valida_fecha(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    assert client.post("/api/importar/buscar", json={"desde": "2026-11-01"}).status_code in (400, 403)
+    assert client.post("/api/importar/buscar", headers=h, json={"desde": "1990-01-01"}).status_code in (400, 422)
+    assert client.post("/api/importar", headers=h, json={"desde": "2026-11-01", "claves": []}).status_code in (400, 422)
+
+
+def test_importar_grupo_unido_a_mano_y_sus_validaciones(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    FalsoFirefly.gastos = [gasto_a_mano(601, 1, 2, "2026-11-01", "225.00", "Pintura"),
+                           gasto_a_mano(602, 2, 2, "2026-12-26", "400.00", "Pintura"),  # monto muy distinto: no se une sola
+                           gasto_a_mano(603, 2, 3, "2026-12-26", "10.00", "Otra")]
+    buscados = client.post("/api/importar/buscar", headers=h, json={"desde": "2026-11-01"}).json()["grupos"]
+    assert len(buscados) == 3
+    url, base = "/api/importar", {"desde": "2026-11-01"}
+    # distinta cantidad de cuotas, número repetido, id inexistente y cuota repetida en dos compras
+    assert client.post(url, headers=h, json=base | {"claves": ["601|603"]}).status_code == 400
+    assert client.post(url, headers=h, json=base | {"claves": ["601|601"]}).status_code == 400
+    assert client.post(url, headers=h, json=base | {"claves": ["601|999"]}).status_code == 400
+    assert client.post(url, headers=h, json=base | {"claves": ["601", "601|602"]}).status_code == 400
+    assert client.get("/api/compras").json()["compras"] == []   # nada se guardó a medias
+
+    r = client.post(url, headers=h, json=base | {"claves": ["602|601"]})  # el orden no importa
+    assert r.json() == {"compras": 1, "cuotas": 2}
+    (c,) = client.get("/api/compras").json()["compras"]
+    assert [(q["n"], q["monto"]) for q in c["cuotas"]] == [(1, "225.00"), (2, "400.00")]
+    assert c["total"] == "625.00"

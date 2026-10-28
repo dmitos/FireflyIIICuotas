@@ -19,20 +19,23 @@ const fechaLegible = (iso) => iso.split("-").reverse().join("/");
 
 function tarjeta(c) {
   const hoy = hoyISO();
-  const pagadas = c.cuotas.filter((q) => q.fecha <= hoy).length;
-  const faltan = c.cuotas.length - pagadas;
+  const faltan = c.cuotas.filter((q) => q.fecha > hoy).length;
+  // en una importada faltan las cuotas anteriores a la primera que se ve: se cuentan como pagadas
+  const pagadas = c.importada ? c.n_cuotas - faltan : c.cuotas.length - faltan;
   const art = el("article", undefined, "card compra");
 
   const cab = el("div", undefined, "compra-cab");
   const titulo = el("div");
-  titulo.append(el("h2", c.descripcion), el("p", `${c.tarjeta} · compra del ${fechaLegible(c.fecha_compra)}`, "hint"));
-  const total = el("div", `${c.moneda} ${c.total}`, "compra-total");
+  titulo.append(el("h2", c.descripcion), el("p", c.importada
+    ? `${c.tarjeta} · importada de Firefly III · primera cuota visible el ${fechaLegible(c.fecha_compra)}`
+    : `${c.tarjeta} · compra del ${fechaLegible(c.fecha_compra)}`, "hint"));
+  const total = el("div", `${c.importada ? "≈ " : ""}${c.moneda} ${c.total}`, "compra-total");
   cab.append(titulo, total);
 
   const estado = faltan === 0
-    ? `Pagada por completo (${c.cuotas.length} cuota${c.cuotas.length === 1 ? "" : "s"})`
+    ? `Pagada por completo (${c.importada ? c.n_cuotas : c.cuotas.length} cuota${c.cuotas.length === 1 ? "" : "s"})`
     : `Pagadas ${pagadas} de ${c.n_cuotas} · faltan ${faltan}`;
-  const incompleta = c.cuotas.length < c.n_cuotas;
+  const incompleta = !c.importada && c.cuotas.length < c.n_cuotas;
   const prog = el("p", estado + (incompleta ? ` · ⚠ solo ${c.cuotas.length} de ${c.n_cuotas} se cargaron en Firefly` : ""),
     incompleta ? "msg warn" : "hint");
 
@@ -154,3 +157,94 @@ $("#btn-sincronizar").addEventListener("click", async (ev) => {
 
 $("#ver-completadas").addEventListener("change", pintar);
 cargar();
+
+// ── importar cuotas cargadas a mano ───────────────────────────────
+const msgImp = $("#msg-importar"), listaImp = $("#imp-lista");
+let grupos = [];
+$("#imp-desde").value = hoyISO();
+
+const marcadas = () => [...listaImp.querySelectorAll("input[type=checkbox]:checked")];
+const actualizarImportar = () => {
+  $("#btn-importar").disabled = marcadas().length === 0;
+  $("#btn-unir").disabled = marcadas().length < 2;
+};
+
+function filaGrupo(g) {
+  const label = el("label", undefined, "inline imp-grupo");
+  const chk = el("input");
+  chk.type = "checkbox";
+  chk.dataset.clave = g.clave;
+  chk.dataset.dudoso = g.ambiguo ? "1" : "";
+  chk.addEventListener("change", actualizarImportar);
+  const num = g.cuotas.length === 1 ? `${g.cuotas[0].n}/${g.n_cuotas}`
+    : `${g.cuotas[0].n}/${g.n_cuotas} a ${g.cuotas[g.cuotas.length - 1].n}/${g.n_cuotas}`;
+  const texto = el("span");
+  texto.append(el("strong", g.descripcion), ` · ${g.cuenta_nombre} · cuotas ${num} de ${g.moneda} ${g.cuotas[0].monto} · ` +
+    `${fechaLegible(g.cuotas[0].fecha)} al ${fechaLegible(g.cuotas[g.cuotas.length - 1].fecha)}`);
+  if (g.ambiguo) texto.append(" ", el("span", "⚠ posibles compras iguales: revisá", "badge warn-text"));
+  if (g.parcial) texto.append(" ", el("span", `${g.cuotas.length} de ${g.n_cuotas} cuotas`, "badge"));
+  label.append(chk, texto);
+  return label;
+}
+
+$("#btn-buscar-imp").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget, desde = $("#imp-desde").value;
+  if (!desde) { mostrar(msgImp, "Elegí desde qué fecha buscar", "error"); return; }
+  btn.disabled = true;
+  mostrar(msgImp, "Buscando en Firefly III…", "");
+  try {
+    grupos = (await api("/api/importar/buscar", { method: "POST", body: { desde } })).grupos;
+    listaImp.replaceChildren(...grupos.map(filaGrupo));
+    $("#imp-resultado").hidden = grupos.length === 0;
+    $("#imp-todas").checked = false;
+    actualizarImportar();
+    const aviso = desde > hoyISO()
+      ? " Como empezás después de hoy, las cuotas de los meses anteriores a esa fecha no van a estar en la proyección." : "";
+    mostrar(msgImp, grupos.length
+      ? `Encontré ${grupos.length} compra(s) posible(s).${aviso}` : "No encontré cuotas cargadas a mano para importar." + aviso,
+      grupos.length ? "ok" : "");
+  } catch (e) {
+    mostrar(msgImp, e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Une grupos que el usuario sabe que son la misma compra, aunque la regla automática no los haya juntado.
+$("#btn-unir").addEventListener("click", () => {
+  const elegidos = marcadas().map((c) => grupos.find((g) => g.clave === c.dataset.clave));
+  const cuotas = elegidos.flatMap((g) => g.cuotas).sort((a, b) => a.n - b.n || a.fecha.localeCompare(b.fecha));
+  const problema = new Set(elegidos.map((g) => g.cuenta_id)).size > 1 ? "son de tarjetas distintas"
+    : new Set(elegidos.map((g) => g.n_cuotas)).size > 1 ? "tienen distinta cantidad de cuotas"
+    : new Set(cuotas.map((q) => q.n)).size < cuotas.length ? "repiten el número de alguna cuota" : "";
+  if (problema) { mostrar(msgImp, `No se pueden unir: ${problema}.`, "error"); return; }
+  const unido = { ...elegidos[0], clave: cuotas.map((q) => q.id).join("|"), cuotas,
+    ambiguo: false, parcial: cuotas.length < elegidos[0].n_cuotas };
+  grupos = [...grupos.filter((g) => !elegidos.includes(g)), unido]
+    .sort((a, b) => a.cuenta_nombre.localeCompare(b.cuenta_nombre) || a.descripcion.localeCompare(b.descripcion) || a.cuotas[0].fecha.localeCompare(b.cuotas[0].fecha));
+  listaImp.replaceChildren(...grupos.map(filaGrupo));
+  listaImp.querySelector(`input[data-clave="${unido.clave}"]`).checked = true;
+  actualizarImportar();
+  mostrar(msgImp, `Uní ${elegidos.length} grupos en una compra de ${cuotas.length} cuota(s). Revisala y marcala para importar.`, "ok");
+});
+
+$("#imp-todas").addEventListener("change", (ev) => {
+  listaImp.querySelectorAll("input[type=checkbox]").forEach((c) => { if (!c.dataset.dudoso) c.checked = ev.target.checked; });
+  actualizarImportar();
+});
+
+$("#btn-importar").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget, claves = marcadas().map((c) => c.dataset.clave);
+  if (!confirm(`¿Importar ${claves.length} compra(s)? Quedan registradas en la app; no se modifica nada en Firefly III.`)) return;
+  btn.disabled = true;
+  mostrar(msgImp, "Importando…", "");
+  try {
+    const r = await api("/api/importar", { method: "POST", body: { desde: $("#imp-desde").value, claves } });
+    mostrar(msgImp, `Importé ${r.compras} compra(s) con ${r.cuotas} cuota(s).`, "ok");
+    $("#imp-resultado").hidden = true;
+    await cargar();
+  } catch (e) {
+    mostrar(msgImp, e.message, "error");
+    btn.disabled = false;
+  }
+});

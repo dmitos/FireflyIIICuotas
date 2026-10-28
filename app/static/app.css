@@ -145,3 +145,5 @@ tr.pico td { font-weight: 600; background: var(--warn-bg); }
 .fila-cierre input { width: auto; }
 .lienzo .tope { stroke: var(--err); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .lienzo .tope-et { fill: var(--text); font-size: 11px; font-weight: 600; }
+.imp-grupo { align-items: flex-start; padding: .45rem 0; border-bottom: 1px solid var(--border); }
+.imp-grupo input { margin-top: .25rem; }

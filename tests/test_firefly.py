@@ -53,3 +53,16 @@ def test_obtener_transaccion_404_es_none_y_otros_errores_levantan():
 def test_obtener_transaccion_con_formato_inesperado_levanta():
     with pytest.raises(FireflyError):
         cliente_json(200, {"data": {"attributes": {}}}).obtener_transaccion("7")
+
+
+def test_listar_gastos_lee_cuotas_y_omite_transacciones_divididas():
+    cuerpo = {"data": [
+        {"id": "9", "attributes": {"transactions": [
+            {"date": "2026-11-10T00:00:00-03:00", "amount": "50.000000", "description": "Temu - Cuota 1/2", "source_id": "5"}]}},
+        {"id": "10", "attributes": {"transactions": [
+            {"date": "2026-11-11T00:00:00-03:00", "amount": "1", "description": "a", "source_id": "5"},
+            {"date": "2026-11-11T00:00:00-03:00", "amount": "2", "description": "b", "source_id": "5"}]}},
+    ], "meta": {"pagination": {"total_pages": 1}}}
+    gastos = cliente_json(200, cuerpo).listar_gastos("2026-11-01", "2036-11-01")
+    assert gastos == [{"id": "9", "fecha": "2026-11-10", "monto": "50.000000",
+                       "descripcion": "Temu - Cuota 1/2", "cuenta_id": "5"}]

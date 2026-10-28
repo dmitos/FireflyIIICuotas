@@ -12,6 +12,25 @@
     <label class="inline"><input id="ver-completadas" type="checkbox"> Mostrar también las ya pagadas por completo</label>
     <p id="msg-historial" class="msg" hidden></p>
   </section>
+  <section class="card">
+    <details id="importar">
+      <summary>Importar cuotas cargadas a mano en Firefly III</summary>
+      <p class="hint">Busca gastos de tus tarjetas con descripción «… - Cuota n/total» que esta app no cargó y los agrupa en compras, para que entren en la proyección. Nada se importa sin que lo marques.</p>
+      <label>Buscar desde <input id="imp-desde" type="date"></label>
+      <p class="hint">Se buscan las cuotas con fecha desde ese día hasta el final, para no cortar compras por la mitad. Las cuotas anteriores a esa fecha no se importan.</p>
+      <div class="acciones izq"><button id="btn-buscar-imp" type="button">Buscar</button></div>
+      <p id="msg-importar" class="msg" hidden></p>
+      <div id="imp-resultado" hidden>
+        <label class="inline"><input id="imp-todas" type="checkbox"> Marcar todas las que no son dudosas</label>
+        <div id="imp-lista"></div>
+        <p class="hint">Si dos grupos son en realidad la misma compra, marcalos y apretá «Unir».</p>
+        <div class="acciones">
+          <button id="btn-unir" type="button" disabled>Unir las marcadas en una compra</button>
+          <button id="btn-importar" class="primary" type="button" disabled>Importar las marcadas</button>
+        </div>
+      </div>
+    </details>
+  </section>
   <div id="lista"></div>
   <p id="vacio-historial" class="hint" hidden>No hay compras para mostrar.</p>
 </div>

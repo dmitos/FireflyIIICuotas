@@ -120,3 +120,17 @@ class Firefly:
             return {"fecha": tx["date"][:10], "monto": str(tx["amount"])}
         except (KeyError, IndexError, TypeError):
             raise FireflyError("Firefly III devolvió una transacción con un formato inesperado")
+
+    def listar_gastos(self, desde: str, hasta: str) -> list[dict]:
+        """Gastos entre dos fechas (AAAA-MM-DD). Las transacciones divididas (varias partes) se omiten."""
+        gastos = []
+        for grupo in self._paginado("/transactions", type="withdrawal", start=desde, end=hasta):
+            partes = grupo.get("attributes", {}).get("transactions", [])
+            if len(partes) != 1:
+                continue
+            t = partes[0]
+            gastos.append({
+                "id": str(grupo["id"]), "fecha": str(t["date"])[:10], "monto": str(t["amount"]),
+                "descripcion": t.get("description") or "", "cuenta_id": str(t.get("source_id") or ""),
+            })
+        return gastos
