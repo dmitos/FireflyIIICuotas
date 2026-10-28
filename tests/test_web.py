@@ -3,7 +3,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, security
+from app import db, main, security
 from app.firefly import FireflyError
 
 PASS = "contraseña-larga-1"
@@ -367,3 +367,36 @@ def test_preview_informa_el_resumen_y_acepta_cierre_a_mano(client):
     assert [c["fecha"] for c in r["cuotas"]] == ["2026-11-10", "2026-12-10"]
     malo = client.post("/api/preview", headers=h, json=base | {"cierre_resumen": "2027-10-03"})
     assert malo.status_code == 422 and "cierre del resumen" in malo.json()["detail"]
+
+
+def test_topes_se_guardan_por_moneda_y_viajan_en_la_proyeccion(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    inicial = client.get("/api/topes").json()
+    assert inicial["topes"] == {} and "UYU" in inicial["monedas"]
+
+    r = client.put("/api/topes", headers=h, json={"topes": {"UYU": "15000.50", "USD": None}})
+    assert r.status_code == 200
+    assert r.json()["topes"] == {"UYU": "15000.50"}
+    assert client.get("/api/proyeccion?meses=2").json()["topes"] == {"UYU": "15000.50"}
+
+    # vacío borra el tope de esa moneda
+    client.put("/api/topes", headers=h, json={"topes": {"UYU": None}})
+    assert client.get("/api/topes").json()["topes"] == {}
+
+
+def test_topes_rechaza_valores_invalidos_y_requiere_csrf(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    for malo in ("0", "-5", "NaN", "Infinity"):
+        assert client.put("/api/topes", headers=h, json={"topes": {"UYU": malo}}).status_code in (400, 422)
+    assert client.put("/api/topes", headers=h, json={"topes": {"U Y": "10"}}).status_code == 400
+    assert client.put("/api/topes", json={"topes": {"UYU": "10"}}).status_code in (400, 403)
+
+
+def test_topes_aislados_entre_usuarios(client):
+    csrf = registrar(client)
+    client.put("/api/topes", headers={"X-CSRF-Token": csrf}, json={"topes": {"UYU": "100"}})
+    with db.conexion() as c:
+        c.execute("INSERT INTO users (username, password_hash) VALUES ('otro', 'x')")
+    assert main.topes_usuario(2) == {}

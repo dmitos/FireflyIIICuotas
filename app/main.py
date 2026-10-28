@@ -346,6 +346,52 @@ def guardar_firefly(datos: FireflyIn, user: dict = Depends(usuario_csrf)):
     return {"ok": True, "version": info.get("version", "")}
 
 
+class TopesIn(BaseModel):
+    # moneda -> tope mensual; vacío o nulo borra el tope de esa moneda
+    topes: dict[str, Decimal | None]
+
+
+def topes_usuario(user_id: int) -> dict[str, str]:
+    with db.conexion() as c:
+        return {r["moneda"]: r["monto"] for r in c.execute(
+            "SELECT moneda, monto FROM topes WHERE user_id = ?", (user_id,))}
+
+
+@app.get("/api/topes")
+def api_topes(user: dict = Depends(usuario_actual)):
+    """Topes guardados y las monedas de tus tarjetas (para ofrecer un campo por moneda)."""
+    topes = topes_usuario(user["id"])
+    monedas = set(topes)
+    if user["token_enc"]:
+        try:
+            monedas |= {t["moneda"] for t in lookups_usuario(user)["tarjetas"]}
+        except HTTPException:
+            pass  # sin conexión a Firefly se muestran solo las monedas con tope guardado
+    return {"topes": topes, "monedas": sorted(monedas)}
+
+
+@app.put("/api/topes")
+def guardar_topes(datos: TopesIn, user: dict = Depends(usuario_csrf)):
+    filas = {}
+    for moneda, monto in datos.topes.items():
+        if not re.fullmatch(r"[A-Za-z0-9]{2,10}", moneda):
+            raise HTTPException(400, f"Moneda inválida: {moneda}")
+        if monto is not None and (not monto.is_finite() or monto <= 0 or monto.as_tuple().exponent < -8 or monto >= Decimal(10) ** 15):
+            raise HTTPException(400, f"El tope de {moneda} debe ser un número positivo")
+        filas[moneda.upper()] = monto
+    with db.conexion() as c:
+        for moneda, monto in filas.items():
+            if monto is None:
+                c.execute("DELETE FROM topes WHERE user_id = ? AND moneda = ?", (user["id"], moneda))
+            else:
+                c.execute(
+                    "INSERT INTO topes (user_id, moneda, monto) VALUES (?,?,?) "
+                    "ON CONFLICT(user_id, moneda) DO UPDATE SET monto = excluded.monto",
+                    (user["id"], moneda, format(monto, "f")),
+                )
+    return {"ok": True, "topes": topes_usuario(user["id"])}
+
+
 class PasswordIn(BaseModel):
     actual: str
     nueva: str
@@ -618,7 +664,7 @@ def api_proyeccion(
             "WHERE b.user_id = ? AND b.fecha >= ? AND b.fecha < ?",
             (user["id"], desde.isoformat(), proyeccion.fin_exclusivo(desde, meses).isoformat()),
         ).fetchall()
-    return proyeccion.proyectar([dict(f) for f in filas], desde, meses)
+    return {**proyeccion.proyectar([dict(f) for f in filas], desde, meses), "topes": topes_usuario(user["id"])}
 
 
 @app.post("/api/compras/{batch_id}/anular")

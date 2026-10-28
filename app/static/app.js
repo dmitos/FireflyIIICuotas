@@ -218,13 +218,16 @@ function actualizarImpacto() {
     const mes = f.fecha.slice(0, 7);
     nuevas[mes] = (nuevas[mes] || 0) + monto;
   }
+  const tope = p?.topes?.[t?.moneda] ? Math.round(Number(p.topes[t.moneda]) * factor) : 0;
   const meses = p ? p.meses.filter((m) => nuevas[m]) : [];
   panel.hidden = !t || meses.length === 0;
   if (panel.hidden) return;
 
   const filas = meses.map((m) => {
-    const previo = Math.round(Number(p.montos[m][t.id] || 0) * factor);
-    return { mes: m, previo, nuevo: nuevas[m], total: previo + nuevas[m] };
+    // el tope es por moneda: "ya a pagar" suma todas las tarjetas de esa moneda
+    const previo = Math.round(Number(p.totales[m][t.moneda] || 0) * factor);
+    const total = previo + nuevas[m];
+    return { mes: m, previo, nuevo: nuevas[m], total, sobre: tope && total > tope ? total - tope : 0 };
   });
   const pico = filas.reduce((a, f) => (f.total > a.total ? f : a));
   const primera = filas[0];
@@ -234,10 +237,20 @@ function actualizarImpacto() {
     (primera.previo ? ` (antes ${aTexto(primera.previo)})` : "") +
     (pico !== primera ? `. El mes más cargado sería ${nombreMes(pico.mes)}: ${t.moneda} ${aTexto(pico.total)}.` : ".");
 
+  const aviso = $("#impacto-tope"), pasados = filas.filter((f) => f.sobre);
+  aviso.hidden = !tope;
+  if (tope) {
+    aviso.className = "msg " + (pasados.length ? "warn" : "ok");
+    aviso.textContent = pasados.length
+      ? `Pasás del tope de ${t.moneda} ${aTexto(tope)} en: ` +
+        pasados.map((f) => `${nombreMes(f.mes)} (+${aTexto(f.sobre)})`).join(", ") + ". Podés cargarla igual."
+      : `Con esta compra no pasás el tope de ${t.moneda} ${aTexto(tope)} en ninguno de estos meses.`;
+  }
+
   const cuerpo = $("#tabla-impacto tbody");
   cuerpo.replaceChildren(...filas.map((f) => {
     const tr = document.createElement("tr");
-    if (f === pico && filas.length > 1) tr.className = "pico";
+    tr.className = f.sobre ? "sobre" : f === pico && filas.length > 1 ? "pico" : "";
     [nombreMes(f.mes), aTexto(f.previo), aTexto(f.nuevo), aTexto(f.total)].forEach((txt, i) => {
       const td = document.createElement("td");
       td.textContent = txt;

@@ -18,6 +18,16 @@
 </section>
 
 <section class="card">
+  <h2>Tope mensual de cuotas</h2>
+  <p class="hint">Cuánto querés pagar como máximo por mes en cuotas, por moneda. Es un aviso: al cargar una compra te dice en qué meses lo pasás, pero igual podés cargarla. Vacío = sin tope.</p>
+  <form id="form-topes" autocomplete="off">
+    <div id="topes-lista"><p class="hint">Cargando monedas…</p></div>
+    <button class="primary" type="submit">Guardar topes</button>
+    <p id="msg-topes" class="msg" hidden></p>
+  </form>
+</section>
+
+<section class="card">
   <h2>Cambiar contraseña</h2>
   <form id="form-pass" autocomplete="off">
     <label>Contraseña actual <input id="pw-actual" type="password" autocomplete="current-password" required></label>

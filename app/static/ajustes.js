@@ -22,6 +22,39 @@ enviar("#form-firefly", "#msg-firefly", async () => {
   return `Conexión correcta${r.version ? " (Firefly III " + r.version + ")" : ""}. Datos guardados.`;
 });
 
+async function cargarTopes() {
+  const lista = $("#topes-lista");
+  try {
+    const { topes, monedas } = await api("/api/topes");
+    if (!monedas.length) {
+      lista.replaceChildren(Object.assign(document.createElement("p"), {
+        className: "hint", textContent: "Todavía no hay monedas: vinculá Firefly III para ver las de tus tarjetas." }));
+      return;
+    }
+    lista.replaceChildren(...monedas.map((mo) => {
+      const label = document.createElement("label");
+      label.textContent = `Tope en ${mo} `;
+      const input = document.createElement("input");
+      Object.assign(input, { type: "number", min: "0", step: "any", inputMode: "decimal",
+        value: topes[mo] ?? "", placeholder: "Sin tope" });
+      input.dataset.moneda = mo;
+      label.append(input);
+      return label;
+    }));
+  } catch (e) {
+    lista.replaceChildren(Object.assign(document.createElement("p"), { className: "msg error", textContent: e.message }));
+  }
+}
+cargarTopes();
+
+enviar("#form-topes", "#msg-topes", async () => {
+  const topes = {};
+  document.querySelectorAll("#topes-lista input").forEach((i) => { topes[i.dataset.moneda] = i.value.trim() || null; });
+  if (!Object.keys(topes).length) throw new Error("No hay monedas para guardar");
+  await api("/api/topes", { method: "PUT", body: { topes } });
+  return "Topes guardados.";
+});
+
 enviar("#form-pass", "#msg-pass", async () => {
   await api("/api/ajustes/password", {
     method: "POST",

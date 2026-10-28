@@ -136,8 +136,11 @@ td.total { font-weight: 600; }
 .lienzo .hoy { stroke: var(--text); stroke-width: 1; opacity: .55; }
 #impacto { margin-top: 1rem; }
 #impacto h2 { margin-top: 0; }
+tr.sobre td { font-weight: 600; background: var(--err-bg); color: var(--err); }
 tr.pico td { font-weight: 600; background: var(--warn-bg); }
 #resumen-cierre { margin-bottom: .75rem; }
 .fila-cierre { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem 1rem; }
 .fila-cierre label { margin: 0; }
 .fila-cierre input { width: auto; }
+.lienzo .tope { stroke: var(--err); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.lienzo .tope-et { fill: var(--text); font-size: 11px; font-weight: 600; }

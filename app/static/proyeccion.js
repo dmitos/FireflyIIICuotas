@@ -120,7 +120,8 @@ function graficoMoneda(p, moneda, color) {
   const dibujar = () => {
     const ancho = Math.max(lienzo.clientWidth, 240);
     const x0 = MARGEN.izq, x1 = ancho - MARGEN.der, y0 = MARGEN.arriba, y1 = ALTO - MARGEN.abajo;
-    const { paso, tope } = escalaNice(Math.max(...datos.map((d) => d.total)));
+    const limite = Number(p.topes?.[moneda] || 0); // tope mensual de esta moneda (0 = sin tope)
+    const { paso, tope } = escalaNice(Math.max(limite, ...datos.map((d) => d.total)));
     const sy = (v) => y1 - (v / tope) * (y1 - y0);
     const slot = (x1 - x0) / datos.length;
     const bw = Math.min(24, slot * 0.7);
@@ -132,6 +133,13 @@ function graficoMoneda(p, moneda, color) {
       const t = svg("text", { x: x0 - 6, y: sy(v) + 4, "text-anchor": "end", class: "tick" });
       t.textContent = compacto.format(v);
       s.append(t);
+    }
+
+    if (limite) {
+      s.append(svg("line", { x1: x0, x2: x1, y1: sy(limite), y2: sy(limite), class: "tope" }));
+      const et = svg("text", { x: x1, y: sy(limite) - 4, "text-anchor": "end", class: "tope-et" });
+      et.textContent = `Tope ${compacto.format(limite)}`;
+      s.append(et);
     }
 
     const pico = datos.reduce((a, d) => (d.total > a.total ? d : a));

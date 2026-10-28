@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS card_settings (
     pago       INTEGER,
     PRIMARY KEY (user_id, account_id)
 );
+CREATE TABLE IF NOT EXISTS topes (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    moneda  TEXT NOT NULL,
+    monto   TEXT NOT NULL,
+    PRIMARY KEY (user_id, moneda)
+);
 CREATE TABLE IF NOT EXISTS batches (
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     batch_id    TEXT NOT NULL,
