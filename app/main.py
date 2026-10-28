@@ -427,6 +427,7 @@ class PreviewIn(BaseModel):
     cierre: int = Field(ge=1, le=31)
     pago: int = Field(ge=1, le=31)
     decimales: int = Field(ge=0, le=8)
+    cierre_resumen: date | None = None  # fecha real de cierre de este resumen, si difiere del día configurado
 
 
 @app.post("/api/preview")
@@ -434,11 +435,15 @@ def preview(datos: PreviewIn, user: dict = Depends(usuario_csrf)):
     try:
         filas = cuotas.generar_cuotas(
             datos.descripcion.strip(), datos.monto, datos.cuotas, datos.fecha,
-            datos.cierre, datos.pago, datos.decimales,
+            datos.cierre, datos.pago, datos.decimales, datos.cierre_resumen,
         )
     except ValueError as e:
         raise HTTPException(422, str(e))
-    return {"cuotas": [
+    cierre = datos.cierre_resumen or cuotas.cierre_del_resumen(datos.fecha, datos.cierre)
+    return {"resumen": {
+        "cierre": cierre.isoformat(), "primer_pago": filas[0]["fecha"].isoformat(),
+        "manual": datos.cierre_resumen is not None,
+    }, "cuotas": [
         {"n": f["n"], "fecha": f["fecha"].isoformat(), "monto": str(f["monto"]),
          "descripcion": f["descripcion"]}
         for f in filas

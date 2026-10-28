@@ -353,3 +353,17 @@ def test_proyeccion_valida_meses_y_requiere_sesion(client):
     assert client.get("/api/proyeccion?meses=99").status_code == 422
     client.post("/api/logout", headers={"X-CSRF-Token": csrf})
     assert client.get("/api/proyeccion").status_code == 401
+
+
+def test_preview_informa_el_resumen_y_acepta_cierre_a_mano(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    base = {"descripcion": "TV", "cuotas": 2, "monto": "100", "fecha": "2026-10-02",
+            "cierre": 3, "pago": 10, "decimales": 2}
+    r = client.post("/api/preview", headers=h, json=base).json()
+    assert r["resumen"] == {"cierre": "2026-10-03", "primer_pago": "2026-10-10", "manual": False}
+    r = client.post("/api/preview", headers=h, json=base | {"cierre_resumen": "2026-11-03"}).json()
+    assert r["resumen"] == {"cierre": "2026-11-03", "primer_pago": "2026-11-10", "manual": True}
+    assert [c["fecha"] for c in r["cuotas"]] == ["2026-11-10", "2026-12-10"]
+    malo = client.post("/api/preview", headers=h, json=base | {"cierre_resumen": "2027-10-03"})
+    assert malo.status_code == 422 and "cierre del resumen" in malo.json()["detail"]

@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.cuotas import calcular_fechas, calcular_montos, generar_cuotas, generar_descripcion, sumar_meses
+from app.cuotas import calcular_fechas, cierre_del_resumen, primer_pago, calcular_montos, generar_cuotas, generar_descripcion, sumar_meses
 
 
 def test_ejemplo_readme_compra_antes_del_cierre():
@@ -85,3 +85,35 @@ def test_generar_cuotas():
     assert [f["n"] for f in filas] == [1, 2, 3]
     assert filas[0]["fecha"] == date(2026, 11, 10)
     assert filas[2]["descripcion"].endswith("(última)")
+
+
+def test_cierre_del_resumen_y_primer_pago():
+    assert cierre_del_resumen(date(2026, 10, 7), 5) == date(2026, 11, 5)
+    assert cierre_del_resumen(date(2026, 10, 4), 5) == date(2026, 10, 5)
+    assert primer_pago(date(2026, 11, 5), 6) == date(2026, 11, 6)
+    assert primer_pago(date(2026, 10, 26), 10) == date(2026, 11, 10)
+
+
+def test_cierre_a_mano_caso_cierre_corrido_un_dia():
+    # cierre configurado el 2 pero ese mes cerró el 3: la compra del 3/10 entra en el resumen de octubre
+    assert calcular_fechas(date(2026, 10, 3), 2, 10, 2) == [date(2026, 11, 10), date(2026, 12, 10)]
+    assert calcular_fechas(date(2026, 10, 3), 2, 10, 2, cierre_resumen=date(2026, 10, 3)) == [
+        date(2026, 10, 10), date(2026, 11, 10)]
+
+
+def test_cierre_a_mano_caso_cierre_adelantado():
+    # cierre configurado el 3 pero el anterior fue el 1/10: la compra del 2/10 entra en el resumen que cierra el 3/11
+    assert calcular_fechas(date(2026, 10, 2), 3, 10, 1) == [date(2026, 10, 10)]
+    assert calcular_fechas(date(2026, 10, 2), 3, 10, 1, cierre_resumen=date(2026, 11, 3)) == [date(2026, 11, 10)]
+
+
+def test_cierre_a_mano_pago_mayor_se_paga_el_mismo_mes():
+    assert calcular_fechas(date(2026, 10, 7), 5, 6, 2, cierre_resumen=date(2026, 11, 5)) == [
+        date(2026, 11, 6), date(2026, 12, 6)]
+
+
+def test_cierre_a_mano_fuera_de_rango():
+    with pytest.raises(ValueError, match="cierre del resumen"):
+        calcular_fechas(date(2026, 10, 7), 5, 6, 1, cierre_resumen=date(2026, 10, 6))
+    with pytest.raises(ValueError, match="cierre del resumen"):
+        calcular_fechas(date(2026, 10, 7), 5, 6, 1, cierre_resumen=date(2027, 10, 5))

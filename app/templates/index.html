@@ -46,6 +46,13 @@
       Cambiaste datos del formulario después de editar cuotas a mano.
       <button id="btn-recalcular" class="link" type="button">Recalcular (se pierden tus ediciones)</button>
     </p>
+    <div id="resumen-cierre" hidden>
+      <p id="resumen-texto" class="hint"></p>
+      <div class="fila-cierre">
+        <label>Cierre de este resumen <input id="cierre-resumen" type="date"></label>
+        <button id="btn-cierre-auto" class="link" type="button" hidden>Volver al cálculo automático</button>
+      </div>
+    </div>
     <p id="vacio" class="hint">Completá el formulario para ver las cuotas.</p>
     <div class="tabla-wrap">
       <table id="tabla" hidden>

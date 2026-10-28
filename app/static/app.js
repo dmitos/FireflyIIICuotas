@@ -6,6 +6,8 @@ const estado = {
   editado: false,     // el usuario tocó filas a mano
   batchId: uuid(),
   seq: 0,             // para descartar respuestas viejas de preview
+  cierreManual: "",   // fecha de cierre del resumen indicada a mano (vacío = la calcula la app)
+  resumen: null,      // {cierre, primer_pago, manual} que devolvió el último preview
   proy: null,         // cuotas ya cargadas por mes y tarjeta (para el aviso de impacto)
 };
 
@@ -64,6 +66,7 @@ async function cargarDatos(refrescar = false) {
 function alElegirTarjeta() {
   const t = tarjetaActual();
   if (!t) return;
+  olvidarCierreManual();
   $("#moneda").textContent = t.moneda;
   campos.monto.step = t.decimales > 0 ? String(1 / 10 ** t.decimales) : "1";
   campos.cierre.value = t.cierre ?? "";
@@ -82,6 +85,7 @@ function datosForm() {
     cierre: parseInt(campos.cierre.value, 10),
     pago: parseInt(campos.pago.value, 10),
     decimales: t ? t.decimales : 2,
+    cierre_resumen: estado.cierreManual || null,
   };
   const completo = t && v.descripcion && v.cuotas >= 1 && v.monto && Number(v.monto) > 0 &&
     v.fecha && v.cierre >= 1 && v.cierre <= 31 && v.pago >= 1 && v.pago <= 31;
@@ -108,6 +112,8 @@ async function recalcular() {
   estado.editado = false;
   if (!v) {
     estado.filas = [];
+    estado.resumen = null;
+    pintarResumen();
     pintarTabla();
     return;
   }
@@ -116,12 +122,39 @@ async function recalcular() {
     const r = await api("/api/preview", { method: "POST", body: v });
     if (mio !== estado.seq) return;
     estado.filas = r.cuotas;
+    estado.resumen = r.resumen;
   } catch (e) {
     if (mio !== estado.seq) return;
     estado.filas = [];
+    estado.resumen = null;
     mostrar(errEl, e.message, "error");
   }
+  pintarResumen();
   pintarTabla();
+}
+
+// ── resumen de la tarjeta al que entra la compra ──────────────────
+const fechaLegible = (iso) => iso.split("-").reverse().join("/");
+
+function pintarResumen() {
+  const r = estado.resumen, bloque = $("#resumen-cierre");
+  bloque.hidden = !r && !estado.cierreManual; // con un cierre a mano inválido queda visible para corregirlo
+  if (bloque.hidden) return;
+  $("#cierre-resumen").value = estado.cierreManual || r?.cierre || "";
+  $("#btn-cierre-auto").hidden = !estado.cierreManual;
+  $("#resumen-texto").textContent = r
+    ? `Entra en el resumen que cierra el ${fechaLegible(r.cierre)} y la primera cuota se paga el ${fechaLegible(r.primer_pago)}` +
+      (r.manual ? " (cierre indicado a mano)." : ". Si el cierre real de este mes fue otro, cambialo acá.")
+    : "No se pudo calcular con ese cierre: revisá la fecha o volvé al cálculo automático.";
+}
+
+function cambiarCierreManual(valor) {
+  estado.cierreManual = valor;
+  alCambiarForm();
+}
+
+function olvidarCierreManual() {
+  estado.cierreManual = "";
 }
 
 // ── tabla editable ────────────────────────────────────────────────
@@ -349,7 +382,10 @@ function limpiarForm() {
   for (const k of ["categoria", "presupuesto", "destino", "descripcion", "cuotas", "monto"]) campos[k].value = "";
   campos.fecha.value = hoyISO();
   estado.filas = [];
+  estado.resumen = null;
   estado.editado = false;
+  olvidarCierreManual();
+  pintarResumen();
   pintarTabla();
 }
 
@@ -361,8 +397,12 @@ function nuevaCompra() {
 // ── eventos ───────────────────────────────────────────────────────
 campos.tarjeta.addEventListener("change", alElegirTarjeta);
 for (const k of ["descripcion", "cuotas", "monto", "fecha", "cierre", "pago"]) {
+  // cambiar la fecha de compra o los días de la tarjeta invalida un cierre indicado a mano
+  if (["fecha", "cierre", "pago"].includes(k)) campos[k].addEventListener("input", olvidarCierreManual);
   campos[k].addEventListener("input", alCambiarForm);
 }
+$("#cierre-resumen").addEventListener("change", (e) => cambiarCierreManual(e.target.value));
+$("#btn-cierre-auto").addEventListener("click", () => { olvidarCierreManual(); alCambiarForm(); });
 $("#btn-recalcular").addEventListener("click", recalcular);
 $("#btn-revisar").addEventListener("click", abrirConfirmacion);
 $("#btn-cancelar").addEventListener("click", () => $("#dlg-confirmar").close());
