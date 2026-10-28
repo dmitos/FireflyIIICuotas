@@ -566,3 +566,17 @@ def test_importar_grupo_unido_a_mano_y_sus_validaciones(client):
     (c,) = client.get("/api/compras").json()["compras"]
     assert [(q["n"], q["monto"]) for q in c["cuotas"]] == [(1, "225.00"), (2, "400.00")]
     assert c["total"] == "625.00"
+
+
+def test_importar_compras_de_una_sola_cuota_solo_si_se_pide(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    FalsoFirefly.gastos = [{"id": "601", "fecha": "2026-11-12", "monto": "30.0000", "cuenta_id": "5", "descripcion": "Café"}]
+    sin = client.post("/api/importar/buscar", headers=h, json={"desde": "2026-11-01"}).json()["grupos"]
+    assert sin == []
+    (g,) = client.post("/api/importar/buscar", headers=h, json={"desde": "2026-11-01", "solas": True}).json()["grupos"]
+    assert g["sola"] and g["n_cuotas"] == 1
+    assert client.post("/api/importar", headers=h, json={"desde": "2026-11-01", "claves": ["601"]}).status_code == 400
+    r = client.post("/api/importar", headers=h, json={"desde": "2026-11-01", "solas": True, "claves": ["601"]}).json()
+    assert (r["compras"], r["cuotas"]) == (1, 1)
+    (c,) = client.get("/api/compras").json()["compras"]
+    assert (c["descripcion"], c["n_cuotas"], c["total"], c["fecha_compra"]) == ("Café", 1, "30.00", "2026-11-12")

@@ -200,3 +200,6 @@ button.btn-info:hover:not(:disabled) { background: var(--info-hover); border-col
 #impacto h2 { margin-top: 0; }
 .panel-cuerpo .acciones { margin-top: .6rem; }
 .panel .hint { font-size: .82rem; }
+
+.imp-grupo[hidden] { display: none; }
+#imp-filtro { flex: 1; min-width: 12rem; }

@@ -673,6 +673,7 @@ def api_proyeccion(
 
 class BuscarIn(BaseModel):
     desde: date  # se buscan las cuotas con fecha desde este día hasta el final (sin cortar compras por la mitad)
+    solas: bool = False  # incluir los gastos sin «Cuota n/total» como compras de una sola cuota
 
     @field_validator("desde")
     @classmethod
@@ -706,14 +707,14 @@ def gastos_importables(user: dict, desde: date) -> tuple[dict, list[dict]]:
 @app.post("/api/importar/buscar")
 def buscar_importables(datos: BuscarIn, user: dict = Depends(usuario_csrf)):
     tarjetas, gastos = gastos_importables(user, datos.desde)
-    return {"grupos": importar.agrupar(gastos, tarjetas)}
+    return {"grupos": importar.agrupar(gastos, tarjetas, solas=datos.solas)}
 
 
 @app.post("/api/importar")
 def importar_compras(datos: ImportarIn, user: dict = Depends(usuario_csrf)):
     """Importa los grupos elegidos. Se vuelven a calcular acá: del navegador solo se aceptan las claves."""
     tarjetas, gastos = gastos_importables(user, datos.desde)
-    cands = importar.candidatas(gastos, tarjetas)
+    cands = importar.candidatas(gastos, tarjetas, solas=datos.solas)
     elegidos, usadas = [], set()
     for clave in dict.fromkeys(datos.claves):
         ids = clave.split("|")

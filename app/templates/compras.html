@@ -18,16 +18,26 @@
     <details id="importar" class="panel-det">
       <summary class="panel-cab">Importar cuotas cargadas a mano en Firefly III</summary>
       <div class="panel-cuerpo">
-        <p class="hint">Busca gastos de tus tarjetas con descripción «… - Cuota n/total» que esta app no cargó y los agrupa en compras, para que entren en la proyección. Nada se importa sin que lo marques.</p>
+        <p class="hint">Busca gastos de tus tarjetas con descripción «… - Cuota n/total» que esta app no cargó y los agrupa en compras, para que entren en la proyección. Con la opción de una sola cuota, también ofrece los gastos de tarjeta sin ese formato (aparecen en una lista aparte). Nada se importa sin que lo marques.</p>
         <div class="barra">
           <label class="inline">Buscar desde <input id="imp-desde" type="date"></label>
           <button id="btn-buscar-imp" class="btn-info" type="button">Buscar</button>
         </div>
+        <label class="inline"><input id="imp-solas" type="checkbox" checked> Incluir compras de una sola cuota (gastos de tarjeta sin «Cuota n/total»)</label>
         <p class="hint">Se busca desde ese día hasta el final, para no cortar compras por la mitad. Las cuotas anteriores a esa fecha no se importan.</p>
         <p id="msg-importar" class="msg" hidden></p>
         <div id="imp-resultado" hidden>
-          <label class="inline"><input id="imp-todas" type="checkbox"> Marcar todas las que no son dudosas</label>
+          <div class="barra">
+            <input id="imp-filtro" type="search" placeholder="Filtrar por descripción, tarjeta, monto o fecha…" autocomplete="off">
+            <small id="imp-filtro-cuenta" class="hint"></small>
+          </div>
+          <label class="inline"><input id="imp-todas" type="checkbox"> Marcar todas las visibles que no son dudosas</label>
           <div id="imp-lista"></div>
+          <div id="imp-solas-bloque" hidden>
+            <h3>Compras de una sola cuota</h3>
+            <label class="inline"><input id="imp-todas-solas" type="checkbox"> Marcar todas las visibles</label>
+            <div id="imp-lista-solas"></div>
+          </div>
           <p class="hint">Si dos grupos son en realidad la misma compra, marcalos y apretá «Unir».</p>
           <div class="acciones">
             <button id="btn-unir" type="button" disabled>Unir las marcadas en una compra</button>

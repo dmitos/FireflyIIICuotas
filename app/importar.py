@@ -7,12 +7,18 @@ from decimal import Decimal
 from . import config
 
 # «TV - Cuota 2/6» y «TV - Cuota 6/6 (última)», el formato que genera esta app
-PATRON = re.compile(r"^(?P<base>.+?)\s*-\s*Cuota\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)(?:\s*\(última\))?\s*$", re.IGNORECASE)
+PATRON = re.compile(r"^(?P<base>.+?)\s*-\s*Cuota\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)(?:\s*\(\s*[uú]ltima\s*\))?\s*$", re.IGNORECASE)
+# Formato libre, para lo cargado a mano: «bidet 1/3», «bidet - 1/3», «bidet cuota 1/3», «bidet - Cuota 1/3 (última)»
+PATRON_LIBRE = re.compile(
+    r"^(?P<base>.+?)\s*(?:-\s*)?(?:cuotas?\s+)?(?<!\d)(?P<n>\d+)\s*/\s*(?P<total>\d+)(?:\s*\(\s*[uú]ltima\s*\))?\s*$", re.IGNORECASE)
 
 
-def parsear(descripcion: str) -> tuple[str, int, int] | None:
-    """(descripción base, número, total) si la descripción tiene el patrón «Cuota n/total»."""
-    m = PATRON.match((descripcion or "").strip())
+def parsear(descripcion: str, libre: bool = False) -> tuple[str, int, int] | None:
+    """
+    (descripción base, número, total) si la descripción tiene el patrón «Cuota n/total».
+    Con `libre` también acepta «n/total» al final sin la palabra «Cuota» ni el guion.
+    """
+    m = (PATRON_LIBRE if libre else PATRON).match((descripcion or "").strip())
     if not m:
         return None
     n, total = int(m["n"]), int(m["total"])
@@ -46,23 +52,33 @@ def _encaja(cadena: dict, cuota: dict) -> bool:
     return abs(cuota["monto"] - cadena["referencia"]) <= TOLERANCIA
 
 
-def candidatas(gastos: list[dict], tarjetas: dict[str, dict], excluir: set[str] = frozenset()) -> dict[str, dict]:
-    """Los gastos con patrón «Cuota n/total» de tus tarjetas que la app no conoce, por id de Firefly."""
+def candidatas(gastos: list[dict], tarjetas: dict[str, dict], excluir: set[str] = frozenset(),
+               solas: bool = False) -> dict[str, dict]:
+    """
+    Los gastos con patrón «Cuota n/total» de tus tarjetas que la app no conoce, por id de Firefly.
+    Con `solas`, los gastos sin patrón también entran, como compras de una sola cuota (así carga la app
+    las compras en una cuota: la descripción queda tal cual) y se acepta «n/total» sin la palabra «Cuota».
+    """
     resultado = {}
     for g in gastos:
         t = tarjetas.get(g["cuenta_id"])
-        parsed = parsear(g["descripcion"])
-        if not t or not parsed or g["id"] in excluir:
+        if not t or g["id"] in excluir:
             continue
-        base, n, total = parsed
+        parsed = parsear(g["descripcion"], libre=solas)
+        sola = parsed is None
+        descripcion = (g["descripcion"] or "").strip()
+        if sola and (not solas or not descripcion):
+            continue
+        base, n, total = parsed or (descripcion, 1, 1)
         resultado[g["id"]] = {
             "id": g["id"], "n": n, "total": total, "cuenta_id": g["cuenta_id"], "fecha": g["fecha"],
-            "monto": _monto(g["monto"], t["decimales"]), "descripcion": g["descripcion"].strip(), "base": base}
+            "monto": _monto(g["monto"], t["decimales"]), "descripcion": descripcion, "base": base, "sola": sola}
     return resultado
 
 
 def _grupo(qs: list[dict], tarjeta: dict, ambiguo: bool) -> dict:
     return {
+        "sola": len(qs) == 1 and qs[0].get("sola", False),
         "clave": "|".join(q["id"] for q in qs),
         "cuenta_id": qs[0]["cuenta_id"], "cuenta_nombre": tarjeta["nombre"], "moneda": tarjeta["moneda"],
         "descripcion": qs[0]["base"], "n_cuotas": qs[0]["total"],
@@ -89,20 +105,25 @@ def armar(ids: list[str], cands: dict[str, dict], tarjetas: dict[str, dict]) -> 
     return _grupo(qs, tarjetas[qs[0]["cuenta_id"]], False)
 
 
-def agrupar(gastos: list[dict], tarjetas: dict[str, dict], excluir: set[str] = frozenset()) -> list[dict]:
+def agrupar(gastos: list[dict], tarjetas: dict[str, dict], excluir: set[str] = frozenset(),
+            solas: bool = False) -> list[dict]:
     """
     Arma compras con los gastos que tienen el patrón «Cuota n/total». Cada gasto trae
     id, fecha (ISO), monto, descripcion y cuenta_id; `tarjetas` va por id (nombre, moneda, decimales).
     Dentro de una misma tarjeta, descripción base y total, una compra tiene una cuota de cada número,
     una fecha posterior a la anterior (hasta 62 días) y un monto parecido (hasta `TOLERANCIA` de diferencia).
     Si una cuota encaja en más de una compra posible, esas compras se marcan como ambiguas.
-    `excluir` son ids de Firefly que la app ya conoce.
+    `excluir` son ids de Firefly que la app ya conoce. Con `solas`, cada gasto sin patrón es una compra
+    de una cuota (no se agrupa con otros).
     """
     por_clave: dict[tuple, list[dict]] = {}
-    for q in candidatas(gastos, tarjetas, excluir).values():
+    grupos = []
+    for q in candidatas(gastos, tarjetas, excluir, solas).values():
+        if q["sola"]:
+            grupos.append(_grupo([q], tarjetas[q["cuenta_id"]], False))
+            continue
         por_clave.setdefault((q["cuenta_id"], q["base"].lower(), q["total"]), []).append(q)
 
-    grupos = []
     for (cuenta_id, _, _), cuotas in por_clave.items():
         cadenas: list[dict] = []
         for cuota in sorted(cuotas, key=lambda c: (c["n"], c["fecha"])):

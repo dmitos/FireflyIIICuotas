@@ -167,13 +167,22 @@ $("#ver-completadas").addEventListener("change", pintar);
 cargar();
 
 // ── importar cuotas cargadas a mano ───────────────────────────────
-const msgImp = $("#msg-importar"), listaImp = $("#imp-lista");
+const msgImp = $("#msg-importar"), listaImp = $("#imp-lista"), listaSolas = $("#imp-lista-solas");
 let grupos = [];
 $("#imp-desde").value = hoyISO();
 
-const marcadas = () => [...listaImp.querySelectorAll("input[type=checkbox]:checked")];
+const marcadas = () => [...$("#imp-resultado").querySelectorAll("#imp-lista input:checked, #imp-lista-solas input:checked")];
+const pintarGrupos = () => {
+  listaImp.replaceChildren(...grupos.filter((g) => !g.sola).map(filaGrupo));
+  listaSolas.replaceChildren(...grupos.filter((g) => g.sola).map(filaGrupo));
+  $("#imp-solas-bloque").hidden = !grupos.some((g) => g.sola);
+  $("#imp-todas").checked = $("#imp-todas-solas").checked = false;
+  filtrar();
+};
 const actualizarImportar = () => {
+  if (msgImp.textContent.startsWith("No se pueden unir")) mostrar(msgImp, "", "");  // el error era de otra selección
   $("#btn-importar").disabled = marcadas().length === 0;
+  $("#btn-importar").textContent = marcadas().length ? `Importar las marcadas (${marcadas().length})` : "Importar las marcadas";
   $("#btn-unir").disabled = marcadas().length < 2;
 };
 
@@ -184,32 +193,48 @@ function filaGrupo(g) {
   chk.dataset.clave = g.clave;
   chk.dataset.dudoso = g.ambiguo ? "1" : "";
   chk.addEventListener("change", actualizarImportar);
-  const num = g.cuotas.length === 1 ? `${g.cuotas[0].n}/${g.n_cuotas}`
+  const num = g.sola ? "" : g.cuotas.length === 1 ? `${g.cuotas[0].n}/${g.n_cuotas}`
     : `${g.cuotas[0].n}/${g.n_cuotas} a ${g.cuotas[g.cuotas.length - 1].n}/${g.n_cuotas}`;
   const texto = el("span");
-  texto.append(el("strong", g.descripcion), ` · ${g.cuenta_nombre} · cuotas ${num} de ${g.moneda} ${g.cuotas[0].monto} · ` +
-    `${fechaLegible(g.cuotas[0].fecha)} al ${fechaLegible(g.cuotas[g.cuotas.length - 1].fecha)}`);
+  texto.append(el("strong", g.descripcion), ` · ${g.cuenta_nombre} · ` + (g.sola
+    ? `${g.moneda} ${g.cuotas[0].monto} · ${fechaLegible(g.cuotas[0].fecha)}`
+    : `cuotas ${num} de ${g.moneda} ${g.cuotas[0].monto} · ` +
+      `${fechaLegible(g.cuotas[0].fecha)} al ${fechaLegible(g.cuotas[g.cuotas.length - 1].fecha)}`));
   if (g.ambiguo) texto.append(" ", el("span", "⚠ posibles compras iguales: revisá", "badge warn-text"));
   if (g.parcial) texto.append(" ", el("span", `${g.cuotas.length} de ${g.n_cuotas} cuotas`, "badge"));
   label.append(chk, texto);
+  label.dataset.texto = label.textContent.toLowerCase();
   return label;
 }
 
+// Filtro rápido: oculta las filas que no tienen todas las palabras escritas. Lo ya marcado se conserva.
+function filtrar() {
+  const palabras = $("#imp-filtro").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const filas = [...$("#imp-resultado").querySelectorAll(".imp-grupo")];
+  let visibles = 0;
+  for (const f of filas) {
+    f.hidden = !palabras.every((p) => f.dataset.texto.includes(p));
+    if (!f.hidden) visibles++;
+  }
+  $("#imp-filtro-cuenta").textContent = palabras.length ? `${visibles} de ${filas.length}` : "";
+  $("#imp-todas").checked = $("#imp-todas-solas").checked = false;
+}
+$("#imp-filtro").addEventListener("input", filtrar);
+
 $("#btn-buscar-imp").addEventListener("click", async (ev) => {
-  const btn = ev.currentTarget, desde = $("#imp-desde").value;
+  const btn = ev.currentTarget, desde = $("#imp-desde").value, solas = $("#imp-solas").checked;
   if (!desde) { mostrar(msgImp, "Elegí desde qué fecha buscar", "error"); return; }
   btn.disabled = true;
   mostrar(msgImp, "Buscando en Firefly III…", "");
   try {
-    grupos = (await api("/api/importar/buscar", { method: "POST", body: { desde } })).grupos;
-    listaImp.replaceChildren(...grupos.map(filaGrupo));
+    grupos = (await api("/api/importar/buscar", { method: "POST", body: { desde, solas } })).grupos;
+    pintarGrupos();
     $("#imp-resultado").hidden = grupos.length === 0;
-    $("#imp-todas").checked = false;
     actualizarImportar();
     const aviso = desde > hoyISO()
       ? " Como empezás después de hoy, las cuotas de los meses anteriores a esa fecha no van a estar en la proyección." : "";
     mostrar(msgImp, grupos.length
-      ? `Encontré ${grupos.length} compra(s) posible(s).${aviso}` : "No encontré cuotas cargadas a mano para importar." + aviso,
+      ? `Encontré ${grupos.length} compra(s) posible(s).${aviso}` : "No encontré compras cargadas a mano para importar." + aviso,
       grupos.length ? "ok" : "");
   } catch (e) {
     mostrar(msgImp, e.message, "error");
@@ -230,14 +255,18 @@ $("#btn-unir").addEventListener("click", () => {
     ambiguo: false, parcial: cuotas.length < elegidos[0].n_cuotas };
   grupos = [...grupos.filter((g) => !elegidos.includes(g)), unido]
     .sort((a, b) => a.cuenta_nombre.localeCompare(b.cuenta_nombre) || a.descripcion.localeCompare(b.descripcion) || a.cuotas[0].fecha.localeCompare(b.cuotas[0].fecha));
-  listaImp.replaceChildren(...grupos.map(filaGrupo));
+  pintarGrupos();
   listaImp.querySelector(`input[data-clave="${unido.clave}"]`).checked = true;
   actualizarImportar();
   mostrar(msgImp, `Uní ${elegidos.length} grupos en una compra de ${cuotas.length} cuota(s). Revisala y marcala para importar.`, "ok");
 });
 
 $("#imp-todas").addEventListener("change", (ev) => {
-  listaImp.querySelectorAll("input[type=checkbox]").forEach((c) => { if (!c.dataset.dudoso) c.checked = ev.target.checked; });
+  listaImp.querySelectorAll(".imp-grupo:not([hidden]) input[type=checkbox]").forEach((c) => { if (!c.dataset.dudoso) c.checked = ev.target.checked; });
+  actualizarImportar();
+});
+$("#imp-todas-solas").addEventListener("change", (ev) => {
+  listaSolas.querySelectorAll(".imp-grupo:not([hidden]) input[type=checkbox]").forEach((c) => { c.checked = ev.target.checked; });
   actualizarImportar();
 });
 
@@ -247,7 +276,7 @@ $("#btn-importar").addEventListener("click", async (ev) => {
   btn.disabled = true;
   mostrar(msgImp, "Importando…", "");
   try {
-    const r = await api("/api/importar", { method: "POST", body: { desde: $("#imp-desde").value, claves } });
+    const r = await api("/api/importar", { method: "POST", body: { desde: $("#imp-desde").value, solas: $("#imp-solas").checked, claves } });
     mostrar(msgImp, `Importé ${r.compras} compra(s) con ${r.cuotas} cuota(s).`, "ok");
     $("#imp-resultado").hidden = true;
     await cargar();
