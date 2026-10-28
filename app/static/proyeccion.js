@@ -216,12 +216,17 @@ const FILA = 24, BARRA = 12, CAB = 34;
 
 function ganttCompras(p, color) {
   const hoy = hoyISO();
+  // lo que tiene Firefly manda: las borradas no se dibujan y las modificadas van en su fecha de allá
+  const efectivas = (c) => c.cuotas.filter((q) => q.estado !== "borrada").map((q) => ({ ...q, fecha: q.ff_fecha || q.fecha }));
   const filas = compras
-    .map((c) => ({
-      c,
-      pendientes: c.cuotas.filter((q) => q.fecha >= hoy),
-      fin: c.cuotas.reduce((a, q) => (q.fecha > a ? q.fecha : a), ""),
-    }))
+    .map((c) => {
+      const cuotas = efectivas(c);
+      return {
+        c,
+        pendientes: cuotas.filter((q) => q.fecha >= hoy),
+        fin: cuotas.reduce((a, q) => (q.fecha > a ? q.fecha : a), ""),
+      };
+    })
     .filter((f) => f.pendientes.some((q) => p.meses.includes(q.fecha.slice(0, 7))))
     .sort((a, b) => a.fin.localeCompare(b.fin) || a.c.descripcion.localeCompare(b.c.descripcion));
   if (!filas.length) return null;

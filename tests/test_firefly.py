@@ -28,3 +28,28 @@ def test_borrar_con_error_levanta_firefly_error(status):
     ff, _ = cliente(status)
     with pytest.raises(FireflyError):
         ff.borrar_transaccion("42")
+
+
+def cliente_json(status, cuerpo):
+    ff = Firefly("http://ff:8080", "tok")
+    ff._http = httpx.Client(base_url="http://ff:8080/api/v1",
+                            transport=httpx.MockTransport(lambda req: httpx.Response(status, json=cuerpo)))
+    return ff
+
+
+def test_obtener_transaccion_lee_fecha_y_monto():
+    ff = cliente_json(200, {"data": {"id": "7", "attributes": {"transactions": [
+        {"date": "2026-11-10T00:00:00-03:00", "amount": "33.330000000000"}]}}})
+    assert ff.obtener_transaccion("7") == {"fecha": "2026-11-10", "monto": "33.330000000000"}
+
+
+def test_obtener_transaccion_404_es_none_y_otros_errores_levantan():
+    assert cliente_json(404, {"message": "no"}).obtener_transaccion("7") is None
+    for status in (401, 500):
+        with pytest.raises(FireflyError):
+            cliente_json(status, {}).obtener_transaccion("7")
+
+
+def test_obtener_transaccion_con_formato_inesperado_levanta():
+    with pytest.raises(FireflyError):
+        cliente_json(200, {"data": {"attributes": {}}}).obtener_transaccion("7")

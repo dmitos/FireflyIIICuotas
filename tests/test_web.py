@@ -15,6 +15,8 @@ class FalsoFirefly:
     fallar_en: set[int] = set()
     borradas: list[str] = []
     fallar_borrado: set[str] = set()
+    remotas: dict[str, dict | None] = {}   # lo que "hay" en Firefly para un id; si falta, coincide con lo creado
+    fallar_lectura: set[str] = set()
 
     def __init__(self, url, token):
         self.base = url
@@ -43,6 +45,14 @@ class FalsoFirefly:
         FalsoFirefly.creadas.append(tx)
         return str(100 + n)
 
+    def obtener_transaccion(self, ff_id):
+        if ff_id in FalsoFirefly.fallar_lectura:
+            raise FireflyError("Firefly III respondió con error 500")
+        if ff_id in FalsoFirefly.remotas:
+            return FalsoFirefly.remotas[ff_id]
+        tx = FalsoFirefly.creadas[int(ff_id) - 101]
+        return {"fecha": tx["date"], "monto": tx["amount"] + "0000"}
+
     def borrar_transaccion(self, ff_id):
         if ff_id in FalsoFirefly.fallar_borrado:
             raise FireflyError("Firefly III respondió con error 500")
@@ -62,6 +72,8 @@ def client(monkeypatch):
     FalsoFirefly.fallar_en = set()
     FalsoFirefly.borradas = []
     FalsoFirefly.fallar_borrado = set()
+    FalsoFirefly.remotas = {}
+    FalsoFirefly.fallar_lectura = set()
     monkeypatch.setattr(main, "Firefly", FalsoFirefly)
     with TestClient(main.app, base_url="http://testserver") as c:
         yield c
@@ -400,3 +412,84 @@ def test_topes_aislados_entre_usuarios(client):
     with db.conexion() as c:
         c.execute("INSERT INTO users (username, password_hash) VALUES ('otro', 'x')")
     assert main.topes_usuario(2) == {}
+
+
+def cargar_tv(client, csrf):
+    client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())
+    return {"X-CSRF-Token": csrf}
+
+
+def test_sincronizar_sin_cambios_no_marca_nada(client):
+    h = cargar_tv(client, registrar(client))
+    r = client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"}).json()
+    assert (r["total"], r["revisadas"], r["borradas"], r["modificadas"], r["errores"]) == (3, 3, 0, 0, 0)
+    assert all(q["estado"] is None for q in client.get("/api/compras").json()["compras"][0]["cuotas"])
+
+
+def test_sincronizar_detecta_borrada_y_modificada_y_la_proyeccion_las_respeta(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.remotas = {
+        "101": {"fecha": "2026-11-10", "monto": "33.330000"},   # igual
+        "102": None,                                             # borrada en Firefly
+        "103": {"fecha": "2027-02-10", "monto": "40.00"},        # otra fecha y monto
+    }
+    r = client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"}).json()
+    assert (r["borradas"], r["modificadas"], r["errores"]) == (1, 1, 0)
+    cuotas = {q["n"]: q for q in client.get("/api/compras").json()["compras"][0]["cuotas"]}
+    assert cuotas[2]["estado"] == "borrada"
+    assert (cuotas[3]["estado"], cuotas[3]["ff_fecha"], cuotas[3]["ff_monto"]) == ("modificada", "2027-02-10", "40.00")
+    assert cuotas[3]["fecha"] == "2027-01-11"  # lo guardado no se toca hasta que el usuario acepte
+
+    p = client.get("/api/proyeccion?meses=4&desde=2026-11-01").json()
+    assert p["totales"]["2026-12"] == {}             # la borrada no cuenta
+    assert p["totales"]["2027-01"] == {}             # la modificada ya no está en enero
+    assert p["totales"]["2027-02"] == {"UYU": "40.00"}
+
+
+def test_sincronizar_solo_revisa_cuotas_pendientes(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.remotas = {"101": None}
+    r = client.post("/api/sincronizar", headers=h, json={"desde": "2026-12-01"}).json()
+    assert (r["total"], r["borradas"]) == (2, 0)  # la cuota del 10/11 ya venció: no se consulta
+
+
+def test_sincronizar_error_de_lectura_no_marca_como_borrada(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.fallar_lectura = {"102"}
+    r = client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"}).json()
+    assert (r["revisadas"], r["errores"], r["borradas"]) == (2, 1, 0)
+    assert all(q["estado"] is None for q in client.get("/api/compras").json()["compras"][0]["cuotas"])
+
+
+def test_sincronizar_se_corrige_cuando_firefly_vuelve_a_coincidir(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.remotas = {"102": None}
+    client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"})
+    FalsoFirefly.remotas = {}
+    r = client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"}).json()
+    assert (r["borradas"], r["modificadas"]) == (0, 0)
+
+
+def test_aceptar_firefly_actualiza_modificadas_y_quita_borradas(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.remotas = {"102": None, "103": {"fecha": "2027-02-10", "monto": "40.00"}}
+    client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"})
+    r = client.post(f"/api/compras/{payload()['batch_id']}/aceptar-firefly", headers=h).json()
+    assert (r["actualizadas"], r["quitadas"]) == (1, 1)
+    cuotas = client.get("/api/compras").json()["compras"][0]["cuotas"]
+    assert [(q["n"], q["fecha"], q["monto"], q["estado"]) for q in cuotas] == [
+        (1, "2026-11-10", "33.33", None), (3, "2027-02-10", "40.00", None)]
+
+
+def test_aceptar_firefly_con_todo_borrado_quita_la_compra(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.remotas = {"101": None, "102": None, "103": None}
+    client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"})
+    client.post(f"/api/compras/{payload()['batch_id']}/aceptar-firefly", headers=h)
+    assert client.get("/api/compras").json()["compras"] == []
+
+
+def test_sincronizar_requiere_csrf_y_aisla_usuarios(client):
+    cargar_tv(client, registrar(client))
+    assert client.post("/api/sincronizar", json={"desde": "2026-11-01"}).status_code in (400, 403)
+    assert client.post(f"/api/compras/{payload()['batch_id']}/aceptar-firefly").status_code in (400, 403)

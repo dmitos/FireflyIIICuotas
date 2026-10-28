@@ -36,13 +36,32 @@ function tarjeta(c) {
   const prog = el("p", estado + (incompleta ? ` · ⚠ solo ${c.cuotas.length} de ${c.n_cuotas} se cargaron en Firefly` : ""),
     incompleta ? "msg warn" : "hint");
 
+  const desviadas = c.cuotas.filter((q) => q.estado);
+  let aviso = null;
+  if (desviadas.length) {
+    aviso = el("div", undefined, "msg warn");
+    const borradas = desviadas.filter((q) => q.estado === "borrada").length;
+    const cambiadas = desviadas.length - borradas;
+    aviso.append(el("span", "En Firefly III " + [
+      borradas && `${borradas} cuota(s) ya no existe(n)`,
+      cambiadas && `${cambiadas} cuota(s) tiene(n) otra fecha o monto`,
+    ].filter(Boolean).join(" y ") + ". Mientras no lo resuelvas, la proyección usa lo que tiene Firefly. "));
+    const aceptar = el("button", "Quedarme con lo de Firefly", "link");
+    aceptar.type = "button";
+    aceptar.addEventListener("click", () => aceptarFirefly(c, aceptar));
+    aviso.append(aceptar);
+  }
+
   const det = el("details");
+  det.open = desviadas.length > 0;
   det.append(el("summary", "Ver cuotas"));
   const tabla = el("table");
   const cuerpo = el("tbody");
   for (const q of c.cuotas) {
-    const tr = el("tr", undefined, q.fecha <= hoy ? "cuota-paga" : "");
-    for (const t of [`${q.n}/${c.n_cuotas}`, fechaLegible(q.fecha), `${c.moneda} ${q.monto}`, q.descripcion]) {
+    const tr = el("tr", undefined, q.estado ? "fila-error" : q.fecha <= hoy ? "cuota-paga" : "");
+    const nota = q.estado === "borrada" ? "⚠ Borrada en Firefly III"
+      : q.estado === "modificada" ? `⚠ En Firefly III: ${fechaLegible(q.ff_fecha)} · ${c.moneda} ${q.ff_monto}` : "";
+    for (const t of [`${q.n}/${c.n_cuotas}`, fechaLegible(q.fecha), `${c.moneda} ${q.monto}`, q.descripcion, nota]) {
       tr.append(el("td", t));
     }
     cuerpo.append(tr);
@@ -58,7 +77,7 @@ function tarjeta(c) {
   btn.addEventListener("click", () => anular(c, btn));
   acc.append(btn);
 
-  art.append(cab, prog, det, acc);
+  art.append(cab, prog, ...(aviso ? [aviso] : []), det, acc);
   return art;
 }
 
@@ -100,6 +119,38 @@ async function anular(c, btn) {
   }
   await cargar();
 }
+
+async function aceptarFirefly(c, btn) {
+  if (!confirm(`¿Quedarte con lo que tiene Firefly III en «${c.descripcion}»?\n\nLas cuotas cambiadas se actualizan acá y las que ya no existen se quitan de la app.`)) return;
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/compras/${c.batch_id}/aceptar-firefly`, { method: "POST" });
+    mostrar(msg, `«${c.descripcion}»: ${r.actualizadas} cuota(s) actualizada(s), ${r.quitadas} quitada(s).`, "ok");
+  } catch (e) {
+    mostrar(msg, e.message, "error");
+  }
+  await cargar();
+}
+
+$("#btn-sincronizar").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  mostrar(msg, "Consultando Firefly III…", "");
+  try {
+    const r = await api("/api/sincronizar", { method: "POST", body: { desde: hoyISO() } });
+    const hallazgos = r.borradas + r.modificadas;
+    const base = r.total === 0 ? "No hay cuotas pendientes para revisar."
+      : `Revisé ${r.revisadas} de ${r.total} cuota(s) pendiente(s): ` +
+        (hallazgos ? `${r.borradas} borrada(s) y ${r.modificadas} modificada(s) en Firefly III.` : "todo coincide con Firefly III.");
+    const fallos = r.errores ? ` ${r.errores} no se pudo(ieron) consultar (${r.primer_error}); quedaron como estaban.` : "";
+    mostrar(msg, base + fallos, r.errores ? "warn" : hallazgos ? "warn" : "ok");
+    await cargar();
+  } catch (e) {
+    mostrar(msg, e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $("#ver-completadas").addEventListener("change", pintar);
 cargar();

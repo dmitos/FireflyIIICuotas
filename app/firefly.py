@@ -109,3 +109,14 @@ class Firefly:
     def borrar_transaccion(self, ff_id: str) -> None:
         """Borra una transacción. Si ya no existe (404) se considera borrada."""
         self._req("DELETE", f"/transactions/{ff_id}", vacio_ok=(200, 204, 404))
+
+    def obtener_transaccion(self, ff_id: str) -> dict | None:
+        """Fecha (AAAA-MM-DD) y monto de una transacción, o None si ya no existe (404)."""
+        data = self._req("GET", f"/transactions/{ff_id}", vacio_ok=(404,))
+        if not data:
+            return None
+        try:
+            tx = data["data"]["attributes"]["transactions"][0]
+            return {"fecha": tx["date"][:10], "monto": str(tx["amount"])}
+        except (KeyError, IndexError, TypeError):
+            raise FireflyError("Firefly III devolvió una transacción con un formato inesperado")

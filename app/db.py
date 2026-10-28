@@ -63,6 +63,9 @@ MIGRACIONES = [
     ("batches", "fecha", "TEXT"),
     ("batches", "monto", "TEXT"),
     ("batches", "descripcion", "TEXT"),
+    ("batches", "estado", "TEXT"),      # NULL = coincide con Firefly; 'borrada' | 'modificada'
+    ("batches", "ff_fecha", "TEXT"),    # fecha que tiene Firefly cuando la cuota está modificada
+    ("batches", "ff_monto", "TEXT"),    # monto que tiene Firefly cuando la cuota está modificada
 ]
 
 

@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 
-from . import config, cuotas, db, proyeccion, security
+from . import config, cuotas, db, proyeccion, security, sincronizar
 from .firefly import Firefly, FireflyError, normalizar_url
 
 BASE = Path(__file__).parent
@@ -628,14 +628,15 @@ def listar_compras(user: dict = Depends(usuario_actual)):
             (user["id"],),
         ).fetchall()
         cuotas = c.execute(
-            "SELECT batch_id, n, fecha, monto, descripcion FROM batches "
+            "SELECT batch_id, n, fecha, monto, descripcion, estado, ff_fecha, ff_monto FROM batches "
             "WHERE user_id = ? AND fecha IS NOT NULL ORDER BY batch_id, n",
             (user["id"],),
         ).fetchall()
     por_compra: dict[str, list[dict]] = {}
     for q in cuotas:
         por_compra.setdefault(q["batch_id"], []).append(
-            {"n": q["n"], "fecha": q["fecha"], "monto": q["monto"], "descripcion": q["descripcion"]}
+            {"n": q["n"], "fecha": q["fecha"], "monto": q["monto"], "descripcion": q["descripcion"],
+             "estado": q["estado"], "ff_fecha": q["ff_fecha"], "ff_monto": q["ff_monto"]}
         )
     return {"compras": [
         {
@@ -658,13 +659,83 @@ def api_proyeccion(
     """Cuotas que vencen desde `desde` (hoy por defecto) en los próximos `meses` meses."""
     desde = desde or date.today()
     with db.conexion() as c:
+        # lo que Firefly tiene manda: una cuota modificada cuenta con su fecha y monto de allá, una borrada no cuenta
         filas = c.execute(
-            "SELECT b.fecha, b.monto, k.cuenta_id, k.cuenta_nombre, k.moneda "
+            "SELECT COALESCE(b.ff_fecha, b.fecha) AS fecha, COALESCE(b.ff_monto, b.monto) AS monto, "
+            "k.cuenta_id, k.cuenta_nombre, k.moneda "
             "FROM batches b JOIN compras k ON k.user_id = b.user_id AND k.batch_id = b.batch_id "
-            "WHERE b.user_id = ? AND b.fecha >= ? AND b.fecha < ?",
+            "WHERE b.user_id = ? AND b.estado IS NOT 'borrada' "
+            "AND COALESCE(b.ff_fecha, b.fecha) >= ? AND COALESCE(b.ff_fecha, b.fecha) < ?",
             (user["id"], desde.isoformat(), proyeccion.fin_exclusivo(desde, meses).isoformat()),
         ).fetchall()
     return {**proyeccion.proyectar([dict(f) for f in filas], desde, meses), "topes": topes_usuario(user["id"])}
+
+
+class SincronizarIn(BaseModel):
+    desde: date  # se revisan las cuotas que vencen desde esta fecha (hoy, según el navegador)
+
+
+@app.post("/api/sincronizar")
+def sincronizar_cuotas(datos: SincronizarIn, user: dict = Depends(usuario_csrf)):
+    """Compara con Firefly las cuotas pendientes y marca las borradas o modificadas allá."""
+    with db.conexion() as c:
+        filas = c.execute(
+            "SELECT batch_id, n, firefly_id, fecha, monto FROM batches "
+            "WHERE user_id = ? AND firefly_id IS NOT NULL AND firefly_id != '' AND fecha >= ?",
+            (user["id"], datos.desde.isoformat()),
+        ).fetchall()
+    ff = cliente_firefly(user)
+    revisadas, errores = 0, []
+    try:
+        for f in filas:
+            try:
+                remoto = ff.obtener_transaccion(f["firefly_id"])
+            except FireflyError as e:
+                errores.append(str(e))  # una cuota que no se pudo consultar queda como estaba
+                if "rechazó el token" in str(e) or "No se pudo conectar" in str(e):
+                    break  # no tiene sentido seguir si falla la conexión o el token
+                continue
+            r = sincronizar.comparar({"fecha": f["fecha"], "monto": f["monto"]}, remoto)
+            with db.conexion() as c:
+                c.execute(
+                    "UPDATE batches SET estado = ?, ff_fecha = ?, ff_monto = ? "
+                    "WHERE user_id = ? AND batch_id = ? AND n = ?",
+                    (r["estado"], r["ff_fecha"], r["ff_monto"], user["id"], f["batch_id"], f["n"]),
+                )
+            revisadas += 1
+    finally:
+        ff.close()
+    with db.conexion() as c:
+        cuenta = {r["estado"]: r["n"] for r in c.execute(
+            "SELECT estado, COUNT(*) AS n FROM batches WHERE user_id = ? AND estado IS NOT NULL GROUP BY estado",
+            (user["id"],))}
+    return {
+        "total": len(filas), "revisadas": revisadas,
+        "borradas": cuenta.get("borrada", 0), "modificadas": cuenta.get("modificada", 0),
+        "errores": len(errores), "primer_error": errores[0] if errores else None,
+    }
+
+
+@app.post("/api/compras/{batch_id}/aceptar-firefly")
+def aceptar_firefly(batch_id: str, user: dict = Depends(usuario_csrf)):
+    """Adopta lo que tiene Firefly: actualiza las cuotas modificadas y quita de la app las borradas."""
+    try:
+        batch_id = str(uuid.UUID(batch_id))
+    except ValueError:
+        raise HTTPException(404, "Compra no encontrada")
+    with db.conexion() as c:
+        if not c.execute("SELECT 1 FROM compras WHERE user_id = ? AND batch_id = ?",
+                         (user["id"], batch_id)).fetchone():
+            raise HTTPException(404, "Compra no encontrada")
+        actualizadas = c.execute(
+            "UPDATE batches SET fecha = ff_fecha, monto = ff_monto, estado = NULL, ff_fecha = NULL, ff_monto = NULL "
+            "WHERE user_id = ? AND batch_id = ? AND estado = 'modificada'", (user["id"], batch_id)).rowcount
+        quitadas = c.execute(
+            "DELETE FROM batches WHERE user_id = ? AND batch_id = ? AND estado = 'borrada'",
+            (user["id"], batch_id)).rowcount
+        if not c.execute("SELECT 1 FROM batches WHERE user_id = ? AND batch_id = ?", (user["id"], batch_id)).fetchone():
+            c.execute("DELETE FROM compras WHERE user_id = ? AND batch_id = ?", (user["id"], batch_id))
+    return {"actualizadas": actualizadas, "quitadas": quitadas}
 
 
 @app.post("/api/compras/{batch_id}/anular")
