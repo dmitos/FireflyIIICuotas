@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Ingresar · Firefly Cuotas{% endblock %}
 {% block content %}
-<section class="card narrow">
-  <h1>Ingresar</h1>
+<section class="card narrow panel">
+  <header class="panel-cab"><h1>Ingresar</h1></header>
+  <div class="panel-cuerpo">
   {% if error %}<p class="msg error">{{ error }}</p>{% endif %}
   <form method="post" action="/login" autocomplete="on">
     <label>Usuario
@@ -13,5 +14,6 @@
     </label>
     <button class="primary" type="submit">Ingresar</button>
   </form>
+  </div>
 </section>
 {% endblock %}

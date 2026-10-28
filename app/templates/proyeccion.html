@@ -2,8 +2,9 @@
 {% block title %}Proyección · Firefly Cuotas{% endblock %}
 {% block content %}
 <div class="stack ancho">
-  <section class="card">
-    <h1>Proyección de cuotas</h1>
+  <section class="card panel">
+    <header class="panel-cab"><h1>Proyección de cuotas</h1></header>
+    <div class="panel-cuerpo">
     <p class="hint">Cuotas que vencen en cada mes, por tarjeta. El mes actual cuenta solo las que faltan por vencer.</p>
     <label>Meses a mostrar
       <select id="meses">
@@ -19,6 +20,7 @@
     </div>
     <p id="vacio-proyeccion" class="hint" hidden>No hay cuotas pendientes en este período.</p>
     <p class="hint">Solo incluye compras cargadas desde esta app: lo que se cargue a mano en Firefly III no se refleja acá. Para detectar cuotas borradas o cambiadas allá, usá «Sincronizar» en el historial.</p>
+    </div>
   </section>
 </div>
 {% endblock %}

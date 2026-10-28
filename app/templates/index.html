@@ -6,8 +6,9 @@
 </section>
 {% else %}
 <div class="grid">
-  <section class="card">
-    <h1>Nueva compra en cuotas</h1>
+  <section class="card panel">
+    <header class="panel-cab"><h1>Nueva compra en cuotas</h1></header>
+    <div class="panel-cuerpo">
     <p id="estado-datos" class="hint">Cargando datos de Firefly III…</p>
     <form id="form" autocomplete="off">
       <label>Tarjeta <select id="tarjeta" required></select></label>
@@ -38,10 +39,12 @@
       </div>
     </form>
     <p id="error-form" class="msg error" hidden></p>
+    </div>
   </section>
 
-  <section class="card">
-    <h2>Cuotas <small>(podés editar fecha, monto y descripción)</small></h2>
+  <section class="card panel">
+    <header class="panel-cab"><h2>Cuotas <small>(podés editar fecha, monto y descripción)</small></h2></header>
+    <div class="panel-cuerpo">
     <p id="aviso-recalcular" class="msg warn" hidden>
       Cambiaste datos del formulario después de editar cuotas a mano.
       <button id="btn-recalcular" class="link" type="button">Recalcular (se pierden tus ediciones)</button>
@@ -75,6 +78,7 @@
     </div>
     <div class="acciones">
       <button id="btn-revisar" class="primary" type="button" disabled>Revisar y cargar</button>
+    </div>
     </div>
   </section>
 </div>

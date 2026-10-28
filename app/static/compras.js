@@ -22,27 +22,36 @@ function tarjeta(c) {
   const faltan = c.cuotas.filter((q) => q.fecha > hoy).length;
   // en una importada faltan las cuotas anteriores a la primera que se ve: se cuentan como pagadas
   const pagadas = c.importada ? c.n_cuotas - faltan : c.cuotas.length - faltan;
-  const art = el("article", undefined, "card compra");
-
-  const cab = el("div", undefined, "compra-cab");
-  const titulo = el("div");
-  titulo.append(el("h2", c.descripcion), el("p", c.importada
-    ? `${c.tarjeta} · importada de Firefly III · primera cuota visible el ${fechaLegible(c.fecha_compra)}`
-    : `${c.tarjeta} · compra del ${fechaLegible(c.fecha_compra)}`, "hint"));
-  const total = el("div", `${c.importada ? "≈ " : ""}${c.moneda} ${c.total}`, "compra-total");
-  cab.append(titulo, total);
-
-  const estado = faltan === 0
-    ? `Pagada por completo (${c.importada ? c.n_cuotas : c.cuotas.length} cuota${c.cuotas.length === 1 ? "" : "s"})`
-    : `Pagadas ${pagadas} de ${c.n_cuotas} · faltan ${faltan}`;
-  const incompleta = !c.importada && c.cuotas.length < c.n_cuotas;
-  const prog = el("p", estado + (incompleta ? ` · ⚠ solo ${c.cuotas.length} de ${c.n_cuotas} se cargaron en Firefly` : ""),
-    incompleta ? "msg warn" : "hint");
-
   const desviadas = c.cuotas.filter((q) => q.estado);
-  let aviso = null;
+  const incompleta = !c.importada && c.cuotas.length < c.n_cuotas;
+
+  const det = el("details", undefined, "hist-fila");
+  det.open = desviadas.length > 0;
+
+  // fila resumida: una línea por compra
+  const sum = el("summary");
+  const titulo = el("span", undefined, "hist-titulo");
+  titulo.append(el("strong", c.descripcion));
+  const meta = el("small", c.importada
+    ? `${c.tarjeta} · importada · primera cuota visible ${fechaLegible(c.fecha_compra)}`
+    : `${c.tarjeta} · ${fechaLegible(c.fecha_compra)}`);
+  titulo.append(meta);
+  if (desviadas.length) titulo.append(el("span", "⚠ difiere de Firefly", "badge warn-text"));
+  if (incompleta) titulo.append(el("span", `⚠ ${c.cuotas.length} de ${c.n_cuotas} cargadas`, "badge warn-text"));
+
+  const progreso = el("span", undefined, "hist-progreso");
+  const barra = el("span", undefined, "barra-prog");
+  const relleno = el("span");
+  relleno.style.width = `${Math.min(100, Math.round((pagadas / c.n_cuotas) * 100))}%`;
+  barra.append(relleno);
+  progreso.append(barra, el("small", faltan === 0 ? "Pagada" : `${pagadas}/${c.n_cuotas}`));
+
+  sum.append(titulo, progreso, el("span", `${c.importada ? "≈ " : ""}−${c.moneda} ${c.total}`, "hist-total"));
+  det.append(sum);
+
+  const cuerpo = el("div", undefined, "hist-detalle");
   if (desviadas.length) {
-    aviso = el("div", undefined, "msg warn");
+    const aviso = el("div", undefined, "msg warn");
     const borradas = desviadas.filter((q) => q.estado === "borrada").length;
     const cambiadas = desviadas.length - borradas;
     aviso.append(el("span", "En Firefly III " + [
@@ -53,35 +62,34 @@ function tarjeta(c) {
     aceptar.type = "button";
     aceptar.addEventListener("click", () => aceptarFirefly(c, aceptar));
     aviso.append(aceptar);
+    cuerpo.append(aviso);
   }
 
-  const det = el("details");
-  det.open = desviadas.length > 0;
-  det.append(el("summary", "Ver cuotas"));
-  const tabla = el("table");
-  const cuerpo = el("tbody");
+  const tabla = el("table", undefined, "tabla-cuotas");
+  const filas = el("tbody");
   for (const q of c.cuotas) {
     const tr = el("tr", undefined, q.estado ? "fila-error" : q.fecha <= hoy ? "cuota-paga" : "");
     const nota = q.estado === "borrada" ? "⚠ Borrada en Firefly III"
       : q.estado === "modificada" ? `⚠ En Firefly III: ${fechaLegible(q.ff_fecha)} · ${c.moneda} ${q.ff_monto}` : "";
-    for (const t of [`${q.n}/${c.n_cuotas}`, fechaLegible(q.fecha), `${c.moneda} ${q.monto}`, q.descripcion, nota]) {
-      tr.append(el("td", t));
+    for (const [t, clase] of [[`${q.n}/${c.n_cuotas}`], [fechaLegible(q.fecha)], [`${c.moneda} ${q.monto}`, "num"], [q.descripcion], [nota]]) {
+      tr.append(el("td", t, clase));
     }
-    cuerpo.append(tr);
+    filas.append(tr);
   }
-  tabla.append(cuerpo);
+  tabla.append(filas);
   const wrap = el("div", undefined, "tabla-wrap");
   wrap.append(tabla);
-  det.append(wrap);
+  cuerpo.append(wrap);
 
   const acc = el("div", undefined, "acciones");
   const btn = el("button", "Anular compra", "peligro");
   btn.type = "button";
   btn.addEventListener("click", () => anular(c, btn));
   acc.append(btn);
+  cuerpo.append(acc);
 
-  art.append(cab, prog, ...(aviso ? [aviso] : []), det, acc);
-  return art;
+  det.append(cuerpo);
+  return det;
 }
 
 function pintar() {
