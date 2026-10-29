@@ -4,9 +4,10 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
@@ -14,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import config, cuotas, db, importar, proyeccion, security, sincronizar
 from .firefly import Firefly, FireflyError, normalizar_url
@@ -867,6 +868,141 @@ def aceptar_firefly(batch_id: str, user: dict = Depends(usuario_csrf)):
         if not c.execute("SELECT 1 FROM batches WHERE user_id = ? AND batch_id = ?", (user["id"], batch_id)).fetchone():
             c.execute("DELETE FROM compras WHERE user_id = ? AND batch_id = ?", (user["id"], batch_id))
     return {"actualizadas": actualizadas, "quitadas": quitadas}
+
+
+def _compra_editable(user: dict, batch_id: str) -> tuple[dict, list[dict]]:
+    """La compra y sus cuotas, si se puede editar: no tiene diferencias sin resolver con Firefly III."""
+    try:
+        batch_id = str(uuid.UUID(batch_id))
+    except ValueError:
+        raise HTTPException(404, "Compra no encontrada")
+    with db.conexion() as c:
+        compra = c.execute("SELECT * FROM compras WHERE user_id = ? AND batch_id = ?", (user["id"], batch_id)).fetchone()
+        if not compra:
+            raise HTTPException(404, "Compra no encontrada")
+        filas = c.execute(
+            "SELECT n, firefly_id, fecha, descripcion, estado FROM batches WHERE user_id = ? AND batch_id = ? ORDER BY n",
+            (user["id"], batch_id)).fetchall()
+    if any(f["estado"] for f in filas):
+        raise HTTPException(409, "Esta compra difiere de Firefly III: usá «Quedarme con lo de Firefly» antes de editarla")
+    return dict(compra), [dict(f) for f in filas]
+
+
+@app.get("/api/compras/{batch_id}/firefly")
+def datos_en_firefly(batch_id: str, user: dict = Depends(usuario_actual)):
+    """Cómo están cargadas hoy en Firefly III las cuotas de la compra (categoría, presupuesto y destino)."""
+    compra, filas = _compra_editable(user, batch_id)
+    ff = cliente_firefly(user)
+    detalles = []
+    try:
+        for f in filas:
+            if not f["firefly_id"]:
+                raise HTTPException(409, f"La cuota {f['n']} no tiene transacción en Firefly III")
+            try:
+                d = ff.obtener_detalle(f["firefly_id"])
+            except FireflyError as e:
+                raise HTTPException(502, str(e))
+            if d is None:
+                raise HTTPException(409, f"La cuota {f['n']} ya no existe en Firefly III: sincronizá el historial primero")
+            detalles.append(d)
+    finally:
+        ff.close()
+
+    def campo(nombre: str) -> dict:
+        valores = {(d[nombre] or {}).get("id"): d[nombre] for d in detalles}
+        if len(valores) == 1:
+            return {"igual": True, "valor": next(iter(valores.values()))}
+        return {"igual": False, "valores": sorted({(v or {}).get("nombre") or "(ninguno)" for v in valores.values()})}
+
+    return {
+        "descripcion": compra["descripcion"], "n_cuotas": compra["n_cuotas"],
+        "categoria": campo("categoria"), "presupuesto": campo("presupuesto"), "destino": campo("destino"),
+        "cuotas": [{"n": f["n"], "fecha": f["fecha"]} for f in filas],
+    }
+
+
+class EditarIn(BaseModel):
+    hoy: date  # las cuotas con fecha desde hoy son las pendientes (lo manda el navegador, por la zona horaria)
+    descripcion: str | None = Field(default=None, min_length=1, max_length=200)
+    categoria_id: str | None = None   # ausente = no cambia; null = quitarla
+    presupuesto_id: str | None = None
+    destino_id: str | None = None
+    mover: int = Field(default=0, ge=-366, le=366)
+    unidad: Literal["meses", "dias"] = "meses"
+
+    @model_validator(mode="after")
+    def _limites(self):
+        if self.unidad == "meses" and abs(self.mover) > 24:
+            raise ValueError("Se pueden correr hasta 24 meses")
+        if "destino_id" in self.model_fields_set and not self.destino_id:
+            raise ValueError("La cuenta destino no se puede dejar vacía")
+        return self
+
+
+@app.put("/api/compras/{batch_id}/editar")
+def editar_compra(batch_id: str, datos: EditarIn, user: dict = Depends(usuario_csrf)):
+    """
+    Cambia en Firefly III y en la base los datos comunes de la compra (todas las cuotas) y corre las fechas
+    de las pendientes. Se puede reintentar: cada cuota se actualiza con los mismos valores.
+    """
+    compra, filas = _compra_editable(user, batch_id)
+    listas = lookups_usuario(user)
+    pedido = datos.model_fields_set
+    extra = {}
+    for campo, lista, que, clave in (("categoria_id", "categorias", "La categoría", "category_id"),
+                                     ("presupuesto_id", "presupuestos", "El presupuesto", "budget_id"),
+                                     ("destino_id", "destinos", "La cuenta destino", "destination_id")):
+        if campo in pedido:
+            valor = getattr(datos, campo)
+            if valor:
+                _en(listas[lista], valor, que)
+            extra[clave] = valor or None
+    nueva_desc = datos.descripcion.strip() if datos.descripcion and datos.descripcion.strip() != compra["descripcion"] else None
+
+    trabajo = []
+    for f in filas:
+        cambios = dict(extra)
+        if nueva_desc:
+            cambios["description"] = cuotas.generar_descripcion(nueva_desc, f["n"], compra["n_cuotas"])
+        nueva_fecha = None
+        if datos.mover and f["fecha"] >= datos.hoy.isoformat():
+            actual = date.fromisoformat(f["fecha"])
+            nueva_fecha = (cuotas.sumar_meses(actual, datos.mover, actual.day) if datos.unidad == "meses"
+                           else actual + timedelta(days=datos.mover))
+            cambios["date"] = nueva_fecha.isoformat()
+        if cambios:
+            trabajo.append((f, cambios, nueva_fecha))
+    if not trabajo:
+        raise HTTPException(400, "No hay nada para cambiar")
+
+    ff = cliente_firefly(user)
+    actualizadas, errores = 0, []
+    try:
+        for f, cambios, nueva_fecha in trabajo:
+            try:
+                if not f["firefly_id"]:
+                    raise FireflyError("No tiene transacción en Firefly III")
+                d = ff.obtener_detalle(f["firefly_id"])
+                if d is None:
+                    raise FireflyError("Ya no existe en Firefly III")
+                ff.actualizar_transaccion(f["firefly_id"], d["journal_id"], cambios)
+            except FireflyError as e:
+                errores.append({"n": f["n"], "error": str(e)})
+                continue
+            with db.conexion() as c:
+                c.execute(
+                    "UPDATE batches SET descripcion = COALESCE(?, descripcion), fecha = COALESCE(?, fecha) "
+                    "WHERE user_id = ? AND batch_id = ? AND n = ?",
+                    (cambios.get("description"), nueva_fecha.isoformat() if nueva_fecha else None,
+                     user["id"], compra["batch_id"], f["n"]))
+            actualizadas += 1
+    finally:
+        ff.close()
+    if nueva_desc and not errores:
+        with db.conexion() as c:
+            c.execute("UPDATE compras SET descripcion = ? WHERE user_id = ? AND batch_id = ?",
+                      (nueva_desc, user["id"], compra["batch_id"]))
+    return {"actualizadas": actualizadas, "errores": errores, "completa": not errores}
 
 
 @app.post("/api/compras/{batch_id}/anular")

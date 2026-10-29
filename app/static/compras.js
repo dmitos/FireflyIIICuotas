@@ -82,6 +82,12 @@ function tarjeta(c) {
   cuerpo.append(wrap);
 
   const acc = el("div", undefined, "acciones");
+  const editar = el("button", "Editar", "btn-info");
+  editar.type = "button";
+  editar.disabled = desviadas.length > 0;
+  editar.title = desviadas.length ? "Resolvé primero las diferencias con Firefly III" : "";
+  editar.addEventListener("click", () => abrirEditar(c));
+  acc.append(editar);
   const btn = el("button", "Anular compra", "peligro");
   btn.type = "button";
   btn.addEventListener("click", () => anular(c, btn));
@@ -285,3 +291,127 @@ $("#btn-importar").addEventListener("click", async (ev) => {
     btn.disabled = false;
   }
 });
+
+
+// ── editar una compra ya cargada ──────────────────────────────────
+const dlgEd = $("#dlg-editar"), msgEd = $("#ed-msg");
+const camposEd = { categoria: $("#ed-categoria"), presupuesto: $("#ed-presupuesto"), destino: $("#ed-destino") };
+let edicion = null;   // {compra, remoto, lookups}
+
+function sumarMeses(iso, n) {
+  const [a, m, d] = iso.split("-").map(Number);
+  const i = a * 12 + (m - 1) + n, anio = Math.floor(i / 12), mes = (i % 12) + 1;
+  const ult = new Date(anio, mes, 0).getDate();
+  return `${anio}-${String(mes).padStart(2, "0")}-${String(Math.min(d, ult)).padStart(2, "0")}`;
+}
+function sumarDias(iso, n) {
+  const d = new Date(iso + "T00:00");
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const nuevaFecha = (iso, n, unidad) => (unidad === "meses" ? sumarMeses(iso, n) : sumarDias(iso, n));
+
+function vistaFechas() {
+  if (!edicion) return;
+  const n = parseInt($("#ed-mover").value, 10) || 0, hoy = hoyISO();
+  const pend = edicion.remoto.cuotas.filter((q) => q.fecha >= hoy);
+  $("#ed-vista").textContent = !n ? `Cuotas pendientes: ${pend.length}.`
+    : pend.length === 0 ? "No hay cuotas pendientes para mover."
+    : pend.map((q) => `${q.n}: ${fechaLegible(q.fecha)} → ${fechaLegible(nuevaFecha(q.fecha, n, $("#ed-unidad").value))}`).join(" · ");
+}
+
+function textoHoy(campo, info) {
+  return info.igual ? `Hoy en Firefly III: ${info.valor ? info.valor.nombre : "(ninguno)"}`
+    : `Hoy en Firefly III varía entre cuotas: ${info.valores.join(", ")}. Dejalo vacío para no tocarlas.`;
+}
+
+async function abrirEditar(c) {
+  edicion = null;
+  $("#ed-titulo").textContent = `Editar «${c.descripcion}»`;
+  mostrar($("#ed-estado"), "Leyendo cómo está cargada en Firefly III…", "");
+  $("#ed-form").hidden = true;
+  $("#ed-guardar").disabled = true;
+  mostrar(msgEd, "", "");
+  dlgEd.showModal();
+  try {
+    const [remoto, lookups] = await Promise.all([api(`/api/compras/${c.batch_id}/firefly`), api("/api/lookups")]);
+    edicion = { compra: c, remoto, lookups };
+  } catch (e) {
+    mostrar($("#ed-estado"), e.message, "error");
+    return;
+  }
+  const { remoto, lookups } = edicion;
+  $("#ed-estado").hidden = true;
+  $("#ed-descripcion").value = remoto.descripcion;
+  for (const [campo, lista] of [["categoria", "categorias"], ["presupuesto", "presupuestos"], ["destino", "destinos"]]) {
+    $(`#ed-dl-${lista}`).replaceChildren(...lookups[lista].map((i) => Object.assign(el("option"), { value: i.nombre })));
+    camposEd[campo].value = remoto[campo].igual && remoto[campo].valor ? remoto[campo].valor.nombre : "";
+    $(`#ed-hoy-${campo}`).textContent = textoHoy(campo, remoto[campo]);
+  }
+  $("#ed-mover").value = 0;
+  $("#ed-unidad").value = "meses";
+  vistaFechas();
+  $("#ed-form").hidden = false;
+  $("#ed-guardar").disabled = false;
+}
+
+// Solo viaja lo que el usuario cambió; lo demás queda como está en Firefly.
+function cambiosEdicion() {
+  const { compra, remoto, lookups } = edicion, cuerpo = { hoy: hoyISO() }, resumen = [];
+  const desc = $("#ed-descripcion").value.trim();
+  if (!desc) throw new Error("La descripción no puede estar vacía");
+  if (desc !== compra.descripcion) { cuerpo.descripcion = desc; resumen.push(`descripción: «${desc}»`); }
+  for (const [campo, lista, clave] of [["categoria", "categorias", "categoria_id"], ["presupuesto", "presupuestos", "presupuesto_id"], ["destino", "destinos", "destino_id"]]) {
+    const nuevo = camposEd[campo].value.trim(), info = remoto[campo];
+    const original = info.igual && info.valor ? info.valor.nombre : "";
+    if (nuevo === original) continue;
+    if (!nuevo) {
+      if (!info.igual) continue;  // varía y se dejó vacío: no se toca
+      if (campo === "destino") throw new Error("La cuenta destino no se puede dejar vacía");
+      cuerpo[clave] = null;
+      resumen.push(`${campo}: quitar`);
+      continue;
+    }
+    const hit = lookups[lista].find((i) => i.nombre.toLowerCase() === nuevo.toLowerCase());
+    if (!hit) throw new Error(`«${nuevo}» no existe en Firefly III (${campo})`);
+    cuerpo[clave] = hit.id;
+    resumen.push(`${campo}: ${hit.nombre}`);
+  }
+  const mover = parseInt($("#ed-mover").value, 10) || 0;
+  if (mover) {
+    cuerpo.mover = mover;
+    cuerpo.unidad = $("#ed-unidad").value;
+    resumen.push(`correr fechas pendientes ${mover > 0 ? "+" : ""}${mover} ${cuerpo.unidad}`);
+  }
+  if (!resumen.length) throw new Error("No cambiaste nada");
+  return { cuerpo, resumen };
+}
+
+$("#ed-guardar").addEventListener("click", async (ev) => {
+  let plan;
+  try { plan = cambiosEdicion(); } catch (e) { mostrar(msgEd, e.message, "error"); return; }
+  const n = edicion.compra.cuotas.length;
+  if (!confirm(`Se van a actualizar hasta ${n} transacción(es) en Firefly III:\n\n• ${plan.resumen.join("\n• ")}\n\n¿Guardar?`)) return;
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  mostrar(msgEd, "Guardando en Firefly III…", "");
+  try {
+    const r = await api(`/api/compras/${edicion.compra.batch_id}/editar`, { method: "PUT", body: plan.cuerpo });
+    if (r.completa) {
+      dlgEd.close();
+      mostrar(msg, `Listo: se actualizaron ${r.actualizadas} cuota(s) en Firefly III.`, "ok");
+    } else {
+      mostrar(msgEd, `Se actualizaron ${r.actualizadas}, pero fallaron: ` + r.errores.map((e) => `cuota ${e.n} (${e.error})`).join("; ") +
+        ". Volvé a guardar para completar el resto.", "error");
+      btn.disabled = false;
+    }
+    await cargar();
+  } catch (e) {
+    mostrar(msgEd, e.message, "error");
+    btn.disabled = false;
+  }
+});
+$("#ed-cancelar").addEventListener("click", () => dlgEd.close());
+$("#ed-mover").addEventListener("input", vistaFechas);
+$("#ed-unidad").addEventListener("change", vistaFechas);
+$("#ed-form").addEventListener("submit", (ev) => ev.preventDefault());

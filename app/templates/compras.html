@@ -54,5 +54,38 @@
     <p id="vacio-historial" class="hint panel-cuerpo" hidden>No hay compras para mostrar.</p>
   </section>
 </div>
+
+<dialog id="dlg-editar" class="dlg-editar">
+  <h2 id="ed-titulo">Editar compra</h2>
+  <p id="ed-estado" class="hint">Leyendo cómo está cargada en Firefly III…</p>
+  <form id="ed-form" autocomplete="off" hidden>
+    <label>Descripción <input id="ed-descripcion" maxlength="200" required></label>
+    <p class="hint">Se aplica a todas las cuotas («descripción - Cuota n/total»).</p>
+    <label>Categoría <input id="ed-categoria" list="ed-dl-categorias"></label>
+    <p id="ed-hoy-categoria" class="hint ed-hoy"></p>
+    <label>Presupuesto <input id="ed-presupuesto" list="ed-dl-presupuestos"></label>
+    <p id="ed-hoy-presupuesto" class="hint ed-hoy"></p>
+    <label>Cuenta destino <input id="ed-destino" list="ed-dl-destinos"></label>
+    <p id="ed-hoy-destino" class="hint ed-hoy"></p>
+    <datalist id="ed-dl-categorias"></datalist>
+    <datalist id="ed-dl-presupuestos"></datalist>
+    <datalist id="ed-dl-destinos"></datalist>
+    <fieldset class="ed-fechas">
+      <legend>Correr las fechas de las cuotas pendientes</legend>
+      <div class="barra">
+        <input id="ed-mover" type="number" step="1" value="0" aria-label="Cantidad">
+        <select id="ed-unidad" aria-label="Unidad"><option value="meses">meses</option><option value="dias">días</option></select>
+        <small class="hint">Positivo las atrasa, negativo las adelanta. Las ya vencidas no se mueven.</small>
+      </div>
+      <p id="ed-vista" class="hint"></p>
+    </fieldset>
+    <p class="hint">Los montos no se cambian. Si algo falla a mitad, podés volver a guardar para completar el resto.</p>
+  </form>
+  <p id="ed-msg" class="msg" hidden></p>
+  <div class="acciones">
+    <button id="ed-cancelar" type="button">Cerrar</button>
+    <button id="ed-guardar" class="btn-info" type="button" disabled>Guardar cambios</button>
+  </div>
+</dialog>
 {% endblock %}
 {% block scripts %}<script src="/static/compras.js"></script>{% endblock %}

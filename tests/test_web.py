@@ -59,6 +59,25 @@ class FalsoFirefly:
         tx = FalsoFirefly.creadas[int(ff_id) - 101]
         return {"fecha": tx["date"], "monto": tx["amount"] + "0000"}
 
+    actualizadas: list[tuple[str, dict]] = []
+    fallar_actualizar: set[str] = set()
+    detalles: dict[str, dict] = {}   # categoria/presupuesto/destino "de Firefly" para un id (por defecto, lo creado)
+
+    def obtener_detalle(self, ff_id):
+        if ff_id in FalsoFirefly.remotas and FalsoFirefly.remotas[ff_id] is None:
+            return None
+        tx = FalsoFirefly.creadas[int(ff_id) - 101]
+        ref = lambda k, nombre: {"id": tx[k], "nombre": nombre} if tx.get(k) else None
+        base = {"journal_id": "9" + ff_id, "fecha": tx["date"], "monto": tx["amount"], "descripcion": tx["description"],
+                "categoria": ref("category_id", "Hogar"), "presupuesto": ref("budget_id", "Mensual"),
+                "destino": ref("destination_id", "Tienda")}
+        return base | FalsoFirefly.detalles.get(ff_id, {})
+
+    def actualizar_transaccion(self, ff_id, journal_id, cambios):
+        if ff_id in FalsoFirefly.fallar_actualizar:
+            raise FireflyError("Firefly III respondió con error 500")
+        FalsoFirefly.actualizadas.append((ff_id, {"journal_id": journal_id, **cambios}))
+
     def borrar_transaccion(self, ff_id):
         if ff_id in FalsoFirefly.fallar_borrado:
             raise FireflyError("Firefly III respondió con error 500")
@@ -81,6 +100,9 @@ def client(monkeypatch):
     FalsoFirefly.remotas = {}
     FalsoFirefly.fallar_lectura = set()
     FalsoFirefly.gastos = []
+    FalsoFirefly.actualizadas = []
+    FalsoFirefly.fallar_actualizar = set()
+    FalsoFirefly.detalles = {}
     monkeypatch.setattr(main, "Firefly", FalsoFirefly)
     with TestClient(main.app, base_url="http://testserver") as c:
         yield c
@@ -614,3 +636,70 @@ def test_proximos_pagos_usa_valores_de_firefly_y_excluye_borradas(client):
     despues = client.get("/api/proximos?desde=2026-11-01&dias=7").json()
     assert despues["tarjetas"][0]["fecha"] > primera  # la cuota borrada en Firefly ya no cuenta
     assert client.get("/api/proximos?dias=0").status_code == 422
+
+
+def batch_tv():
+    return payload()["batch_id"]
+
+
+def test_datos_en_firefly_muestra_como_esta_cargado_y_si_varia(client):
+    cargar_tv(client, registrar(client))
+    r = client.get(f"/api/compras/{batch_tv()}/firefly").json()
+    assert r["categoria"] == {"igual": True, "valor": {"id": "1", "nombre": "Hogar"}}
+    assert r["presupuesto"] == {"igual": True, "valor": None}
+    assert r["destino"]["valor"]["nombre"] == "Tienda"
+    FalsoFirefly.detalles = {"102": {"categoria": {"id": "7", "nombre": "Casa"}}}
+    r = client.get(f"/api/compras/{batch_tv()}/firefly").json()
+    assert r["categoria"] == {"igual": False, "valores": ["Casa", "Hogar"]}
+
+
+def test_editar_cambia_datos_comunes_en_todas_y_corre_fechas_solo_de_las_pendientes(client):
+    h = cargar_tv(client, registrar(client))
+    r = client.put(f"/api/compras/{batch_tv()}/editar", headers=h, json={
+        "hoy": "2026-12-01", "descripcion": "Televisor", "presupuesto_id": "2", "categoria_id": None, "mover": 1})
+    assert r.json() == {"actualizadas": 3, "errores": [], "completa": True}
+    cambios = {ff: c for ff, c in FalsoFirefly.actualizadas}
+    assert cambios["101"] == {"journal_id": "9101", "description": "Televisor - Cuota 1/3", "budget_id": "2", "category_id": None}
+    assert cambios["103"]["description"] == "Televisor - Cuota 3/3 (última)"
+    assert "date" not in cambios["101"]                       # vencida: no se mueve
+    assert cambios["102"]["date"] == "2027-01-10" and cambios["103"]["date"] == "2027-02-11"
+    assert "destination_id" not in cambios["102"]             # lo que no se pidió no se toca
+    (c,) = client.get("/api/compras").json()["compras"]
+    assert c["descripcion"] == "Televisor"
+    assert [(q["fecha"], q["descripcion"]) for q in c["cuotas"]] == [
+        ("2026-11-10", "Televisor - Cuota 1/3"), ("2027-01-10", "Televisor - Cuota 2/3"), ("2027-02-11", "Televisor - Cuota 3/3 (última)")]
+
+
+def test_editar_en_dias_y_hacia_atras(client):
+    h = cargar_tv(client, registrar(client))
+    client.put(f"/api/compras/{batch_tv()}/editar", headers=h, json={"hoy": "2026-12-01", "mover": -3, "unidad": "dias"})
+    assert {ff: c["date"] for ff, c in FalsoFirefly.actualizadas} == {"102": "2026-12-07", "103": "2027-01-08"}
+
+
+def test_editar_falla_a_medias_y_se_puede_reintentar(client):
+    h = cargar_tv(client, registrar(client))
+    FalsoFirefly.fallar_actualizar = {"102"}
+    cuerpo = {"hoy": "2026-12-01", "descripcion": "Televisor"}
+    r = client.put(f"/api/compras/{batch_tv()}/editar", headers=h, json=cuerpo).json()
+    assert (r["actualizadas"], r["completa"], [e["n"] for e in r["errores"]]) == (2, False, [2])
+    (c,) = client.get("/api/compras").json()["compras"]
+    assert c["descripcion"] == "TV" and [q["descripcion"] for q in c["cuotas"]][1] == "TV - Cuota 2/3"
+    FalsoFirefly.fallar_actualizar = set()
+    assert client.put(f"/api/compras/{batch_tv()}/editar", headers=h, json=cuerpo).json()["completa"] is True
+    assert client.get("/api/compras").json()["compras"][0]["descripcion"] == "Televisor"
+
+
+def test_editar_valida_y_exige_resolver_diferencias(client):
+    h = cargar_tv(client, registrar(client))
+    url = f"/api/compras/{batch_tv()}/editar"
+    assert client.put(url, headers=h, json={"hoy": "2026-12-01"}).status_code == 400            # nada que cambiar
+    assert client.put(url, headers=h, json={"hoy": "2026-12-01", "categoria_id": "99"}).status_code == 400
+    assert client.put(url, headers=h, json={"hoy": "2026-12-01", "destino_id": None}).status_code == 422
+    assert client.put(url, headers=h, json={"hoy": "2026-12-01", "mover": 30}).status_code == 422
+    assert client.put(url, json={"hoy": "2026-12-01", "mover": 1}).status_code in (400, 403)
+    assert client.put("/api/compras/no-es-uuid/editar", headers=h, json={"hoy": "2026-12-01", "mover": 1}).status_code == 404
+    FalsoFirefly.remotas = {"102": None}
+    client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"})
+    assert client.put(url, headers=h, json={"hoy": "2026-12-01", "mover": 1}).status_code == 409
+    assert client.get(f"/api/compras/{batch_tv()}/firefly").status_code == 409
+    assert FalsoFirefly.actualizadas == []

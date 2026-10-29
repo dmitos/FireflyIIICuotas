@@ -121,6 +121,33 @@ class Firefly:
         except (KeyError, IndexError, TypeError):
             raise FireflyError("Firefly III devolvió una transacción con un formato inesperado")
 
+    def obtener_detalle(self, ff_id: str) -> dict | None:
+        """Cómo está cargada una transacción en Firefly III (None si ya no existe)."""
+        data = self._req("GET", f"/transactions/{ff_id}", vacio_ok=(404,))
+        if not data:
+            return None
+        try:
+            partes = data["data"]["attributes"]["transactions"]
+            if len(partes) != 1:
+                raise FireflyError("Una de las cuotas está dividida en varias partes en Firefly III; editala allá")
+            t = partes[0]
+            ref = lambda id_, nombre: {"id": str(id_), "nombre": nombre or ""} if id_ else None  # noqa: E731
+            return {
+                "journal_id": str(t["transaction_journal_id"]), "fecha": str(t["date"])[:10],
+                "monto": str(t["amount"]), "descripcion": t.get("description") or "",
+                "categoria": ref(t.get("category_id"), t.get("category_name")),
+                "presupuesto": ref(t.get("budget_id"), t.get("budget_name")),
+                "destino": ref(t.get("destination_id"), t.get("destination_name")),
+            }
+        except (KeyError, IndexError, TypeError):
+            raise FireflyError("Firefly III devolvió una transacción con un formato inesperado")
+
+    def actualizar_transaccion(self, ff_id: str, journal_id: str, cambios: dict) -> None:
+        """Cambia solo los campos indicados de una transacción (los demás quedan como están)."""
+        self._req("PUT", f"/transactions/{ff_id}", json={
+            "apply_rules": False, "fire_webhooks": False,
+            "transactions": [{"transaction_journal_id": journal_id, **cambios}]})
+
     def listar_gastos(self, desde: str, hasta: str) -> list[dict]:
         """Gastos entre dos fechas (AAAA-MM-DD). Las transacciones divididas (varias partes) se omiten."""
         gastos = []
