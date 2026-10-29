@@ -44,6 +44,32 @@ function formatoMonto(monto) {
   return Number(monto).toLocaleString("es-UY", { minimumFractionDigits: dec, maximumFractionDigits: dec });
 }
 
+/**
+ * Cómo cambia lo que se paga cada mes al agregar estas cuotas ({fecha, monto}) a las ya cargadas.
+ * `p` es /api/proyeccion; las cuotas anteriores a `hoy` no cuentan. El tope es por moneda de la tarjeta `t`.
+ */
+function impactoCuotas(cuotas, t, p, hoy) {
+  const dec = t?.decimales ?? 2, factor = 10 ** dec;
+  const aTexto = (unidades) => formatoMonto((unidades / factor).toFixed(dec));
+  const nuevas = {};
+  for (const f of cuotas) {
+    const monto = Math.round((Number(f.monto) || 0) * factor);
+    if (!f.fecha || f.fecha < hoy || monto <= 0) continue;
+    const mes = f.fecha.slice(0, 7);
+    nuevas[mes] = (nuevas[mes] || 0) + monto;
+  }
+  const tope = p?.topes?.[t?.moneda] ? Math.round(Number(p.topes[t.moneda]) * factor) : 0;
+  const meses = p ? p.meses.filter((m) => nuevas[m]) : [];
+  const filas = meses.map((m) => {
+    // el tope es por moneda: "ya a pagar" suma todas las tarjetas de esa moneda
+    const previo = Math.round(Number(p.totales[m][t.moneda] || 0) * factor);
+    const total = previo + nuevas[m];
+    return { mes: m, previo, nuevo: nuevas[m], total, sobre: tope && total > tope ? total - tope : 0 };
+  });
+  const fuera = Object.keys(nuevas).filter((m) => !p?.meses.includes(m)).length;
+  return { filas, tope, fuera, aTexto };
+}
+
 function mostrar(el, texto, tipo) {
   el.textContent = texto;
   el.className = "msg " + (tipo || "");

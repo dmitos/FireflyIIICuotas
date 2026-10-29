@@ -580,3 +580,24 @@ def test_importar_compras_de_una_sola_cuota_solo_si_se_pide(client):
     assert (r["compras"], r["cuotas"]) == (1, 1)
     (c,) = client.get("/api/compras").json()["compras"]
     assert (c["descripcion"], c["n_cuotas"], c["total"], c["fecha_compra"]) == ("Café", 1, "30.00", "2026-11-12")
+
+
+def test_simular_compara_opciones_sin_guardar_nada(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    cuerpo = {"monto": "1200", "fecha": "2026-10-07", "cierre": 5, "pago": 6, "decimales": 2, "opciones": [6, 3, 3]}
+    r = client.post("/api/simular", headers=h, json=cuerpo).json()
+    assert r["cierre"] == "2026-11-05"
+    assert [o["cuotas"] for o in r["opciones"]] == [3, 6]
+    tres = r["opciones"][0]["lista"]
+    assert [(c["fecha"], c["monto"]) for c in tres] == [("2026-11-06", "400.00"), ("2026-12-06", "400.00"), ("2027-01-06", "400.00")]
+    assert client.get("/api/compras").json()["compras"] == []
+
+
+def test_simular_valida_y_requiere_csrf(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    base = {"monto": "100", "fecha": "2026-10-07", "cierre": 5, "pago": 6, "decimales": 2}
+    assert client.post("/api/simular", headers=h, json={**base, "opciones": [0]}).status_code == 422
+    assert client.post("/api/simular", headers=h, json={**base, "opciones": list(range(1, 10))}).status_code == 422
+    assert client.post("/api/simular", headers=h, json={**base, "opciones": []}).status_code == 422
+    assert client.post("/api/simular", json={**base, "opciones": [3]}).status_code in (400, 403)
+    assert client.get("/simulador").status_code == 200

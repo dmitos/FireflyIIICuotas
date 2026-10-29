@@ -60,8 +60,30 @@ async function cargarDatos(refrescar = false) {
   llenarDatalist("#dl-destinos", d.destinos);
   campos.fecha.value ||= hoyISO();
   alElegirTarjeta();
+  precargarDesdeSimulador();
   cargarProyeccion();
 }
+
+// «Usar esta opción» del simulador llega con los datos en la URL: se completa el formulario y se limpia la barra.
+function precargarDesdeSimulador() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("cuotas") || !q.has("monto")) return;
+  if (d_tarjeta(q.get("tarjeta"))) {
+    campos.tarjeta.value = q.get("tarjeta");
+    alElegirTarjeta();
+  }
+  campos.descripcion.value = (q.get("descripcion") || "").slice(0, 200);
+  campos.monto.value = q.get("monto");
+  campos.cuotas.value = q.get("cuotas");
+  campos.fecha.value = q.get("fecha") || campos.fecha.value;
+  if (q.get("cierre")) campos.cierre.value = q.get("cierre");
+  if (q.get("pago")) campos.pago.value = q.get("pago");
+  estado.cierreManual = /^\d{4}-\d{2}-\d{2}$/.test(q.get("cierre_resumen") || "") ? q.get("cierre_resumen") : "";
+  history.replaceState(null, "", location.pathname);
+  recalcular();
+  if (!campos.descripcion.value) campos.descripcion.focus();
+}
+const d_tarjeta = (id) => (estado.datos?.tarjetas || []).some((t) => t.id === id);
 
 function alElegirTarjeta() {
   const t = tarjetaActual();
@@ -207,28 +229,11 @@ async function cargarProyeccion() {
 }
 
 function actualizarImpacto() {
-  const panel = $("#impacto"), t = tarjetaActual(), p = estado.proy, hoy = hoyISO();
-  const dec = t?.decimales ?? 2, factor = 10 ** dec;
-  const aTexto = (unidades) => formatoMonto((unidades / factor).toFixed(dec));
-
-  const nuevas = {};
-  for (const f of estado.filas) {
-    const monto = Math.round((Number(f.monto) || 0) * factor);
-    if (!f.fecha || f.fecha < hoy || monto <= 0) continue;
-    const mes = f.fecha.slice(0, 7);
-    nuevas[mes] = (nuevas[mes] || 0) + monto;
-  }
-  const tope = p?.topes?.[t?.moneda] ? Math.round(Number(p.topes[t.moneda]) * factor) : 0;
-  const meses = p ? p.meses.filter((m) => nuevas[m]) : [];
-  panel.hidden = !t || meses.length === 0;
+  const panel = $("#impacto"), t = tarjetaActual(), p = estado.proy;
+  const { filas, tope, fuera, aTexto } = impactoCuotas(estado.filas, t, p, hoyISO());
+  panel.hidden = !t || filas.length === 0;
   if (panel.hidden) return;
 
-  const filas = meses.map((m) => {
-    // el tope es por moneda: "ya a pagar" suma todas las tarjetas de esa moneda
-    const previo = Math.round(Number(p.totales[m][t.moneda] || 0) * factor);
-    const total = previo + nuevas[m];
-    return { mes: m, previo, nuevo: nuevas[m], total, sobre: tope && total > tope ? total - tope : 0 };
-  });
   const pico = filas.reduce((a, f) => (f.total > a.total ? f : a));
   const primera = filas[0];
 
@@ -260,7 +265,6 @@ function actualizarImpacto() {
     return tr;
   }));
 
-  const fuera = Object.keys(nuevas).filter((m) => !p.meses.includes(m)).length;
   const mas = $("#impacto-mas");
   mas.hidden = fuera === 0;
   mas.textContent = `La compra tiene cuotas en ${fuera} mes(es) más allá de los próximos ${MESES_IMPACTO}.`;

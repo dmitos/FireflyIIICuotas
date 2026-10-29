@@ -293,6 +293,11 @@ def pagina_compras(request: Request, user: dict = Depends(usuario_actual)):
     return render(request, "compras.html", user, vinculado=bool(user["token_enc"]))
 
 
+@app.get("/simulador")
+def pagina_simulador(request: Request, user: dict = Depends(usuario_actual)):
+    return render(request, "simulador.html", user, vinculado=bool(user["token_enc"]))
+
+
 @app.get("/proyeccion")
 def pagina_proyeccion(request: Request, user: dict = Depends(usuario_actual)):
     return render(request, "proyeccion.html", user)
@@ -494,6 +499,38 @@ def preview(datos: PreviewIn, user: dict = Depends(usuario_csrf)):
          "descripcion": f["descripcion"]}
         for f in filas
     ]}
+
+
+class SimularIn(BaseModel):
+    monto: Decimal = Field(gt=0, max_digits=15)
+    fecha: date
+    cierre: int = Field(ge=1, le=31)
+    pago: int = Field(ge=1, le=31)
+    decimales: int = Field(ge=0, le=8)
+    cierre_resumen: date | None = None
+    opciones: list[int] = Field(min_length=1, max_length=8)  # cantidades de cuotas a comparar
+
+    @field_validator("opciones")
+    @classmethod
+    def _opciones(cls, v):
+        if any(not 1 <= n <= config.MAX_CUOTAS for n in v):
+            raise ValueError(f"Las cuotas van de 1 a {config.MAX_CUOTAS}")
+        return sorted(set(v))
+
+
+@app.post("/api/simular")
+def simular(datos: SimularIn, user: dict = Depends(usuario_csrf)):
+    """Calcula varias opciones de cuotas para la misma compra. No escribe nada, ni en Firefly ni en la base."""
+    resultado = []
+    for n in datos.opciones:
+        try:
+            filas = cuotas.generar_cuotas(
+                "simulación", datos.monto, n, datos.fecha, datos.cierre, datos.pago, datos.decimales, datos.cierre_resumen)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        resultado.append({"cuotas": n, "lista": [{"n": f["n"], "fecha": f["fecha"].isoformat(), "monto": str(f["monto"])} for f in filas]})
+    cierre = datos.cierre_resumen or cuotas.cierre_del_resumen(datos.fecha, datos.cierre)
+    return {"cierre": cierre.isoformat(), "opciones": resultado}
 
 
 class CuotaIn(BaseModel):

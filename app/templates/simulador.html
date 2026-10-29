@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Simulador · Firefly Cuotas{% endblock %}
+{% block content %}
+{% if not vinculado %}
+<section class="card">
+  <p class="msg warn">Todavía no vinculaste tu Firefly III. <a href="/ajustes">Andá a Ajustes</a> y cargá la URL y el token.</p>
+</section>
+{% else %}
+<div class="stack ancho">
+  <section class="card panel">
+    <header class="panel-cab"><h1>Simulador de compra</h1></header>
+    <div class="panel-cuerpo">
+      <p class="hint">Compará cuántas cuotas te convienen antes de comprar. No se carga nada en Firefly III ni se guarda nada.</p>
+      <p id="estado-datos" class="hint">Cargando datos de Firefly III…</p>
+      <form id="form-sim" autocomplete="off">
+        <div class="row2">
+          <label>Tarjeta <select id="s-tarjeta" required></select></label>
+          <label>Monto total <span id="s-moneda" class="badge"></span>
+            <input id="s-monto" type="number" min="0" step="any" inputmode="decimal" required placeholder="--"></label>
+        </div>
+        <div class="row3">
+          <label>Fecha de la compra <input id="s-fecha" type="date" required></label>
+          <label>Día de cierre <input id="s-cierre" type="number" min="1" max="31" required placeholder="--"></label>
+          <label>Día de pago <input id="s-pago" type="number" min="1" max="31" required placeholder="--"></label>
+        </div>
+        <div class="row2">
+          <label>Cantidades de cuotas a comparar <small>(separadas por coma, hasta 8)</small>
+            <input id="s-opciones" value="1, 3, 6, 12, 24" inputmode="numeric" required></label>
+          <label>Cierre de este resumen <small>(opcional, si no es el habitual)</small>
+            <input id="s-cierre-resumen" type="date"></label>
+        </div>
+        <label>Descripción <small>(opcional, se lleva al formulario de carga)</small>
+          <input id="s-descripcion" maxlength="200" placeholder="Ej: Notebook Samsung"></label>
+      </form>
+      <p id="msg-sim" class="msg" hidden></p>
+    </div>
+  </section>
+
+  <section id="resultado-sim" class="card panel" hidden>
+    <header class="panel-cab"><h2>Comparación</h2></header>
+    <div class="panel-cuerpo">
+      <p id="sim-resumen" class="hint"></p>
+      <div class="tabla-wrap"><table id="tabla-opciones"></table></div>
+      <h2>Lo que pagarías cada mes</h2>
+      <p class="hint">Total por mes con lo que ya tenés cargado de esa moneda. En rojo, los meses que pasan del tope.</p>
+      <div class="tabla-wrap"><table id="tabla-meses"></table></div>
+      <p id="sim-mas" class="hint" hidden></p>
+    </div>
+  </section>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if vinculado %}<script src="/static/simulador.js"></script>{% endif %}{% endblock %}
