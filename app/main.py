@@ -708,6 +708,25 @@ def api_proyeccion(
     return {**proyeccion.proyectar([dict(f) for f in filas], desde, meses), "topes": topes_usuario(user["id"])}
 
 
+@app.get("/api/proximos")
+def api_proximos(
+    dias: int = Query(7, ge=1, le=60),
+    desde: date | None = None,
+    user: dict = Depends(usuario_actual),
+):
+    """Próximo pago de cada tarjeta y lo que vence en los próximos `dias` días (desde = hoy, lo manda el navegador)."""
+    desde = desde or date.today()
+    with db.conexion() as c:
+        filas = c.execute(
+            "SELECT COALESCE(b.ff_fecha, b.fecha) AS fecha, COALESCE(b.ff_monto, b.monto) AS monto, b.n, "
+            "k.cuenta_id, k.cuenta_nombre, k.moneda, k.descripcion, k.n_cuotas "
+            "FROM batches b JOIN compras k ON k.user_id = b.user_id AND k.batch_id = b.batch_id "
+            "WHERE b.user_id = ? AND b.estado IS NOT 'borrada' AND COALESCE(b.ff_fecha, b.fecha) >= ?",
+            (user["id"], desde.isoformat()),
+        ).fetchall()
+    return proyeccion.proximos_pagos([dict(f) for f in filas], desde, dias)
+
+
 class BuscarIn(BaseModel):
     desde: date  # se buscan las cuotas con fecha desde este día hasta el final (sin cortar compras por la mitad)
     solas: bool = False  # incluir los gastos sin «Cuota n/total» como compras de una sola cuota

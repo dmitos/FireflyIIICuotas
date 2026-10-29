@@ -209,3 +209,21 @@ a.btn-info { display: inline-block; text-decoration: none; white-space: nowrap; 
 #tabla-opciones td:last-child { text-align: right; }
 a.btn-info { background: var(--info); border: 1px solid var(--info); color: #fff; border-radius: 4px; padding: .25rem .6rem; font-size: .85rem; }
 a.btn-info:hover { background: var(--info-hover); border-color: var(--info-hover); }
+
+/* próximos pagos */
+.proximos { margin-bottom: .75rem; }
+.proximos .panel-cab { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.proximos .panel-cab label { margin: 0; font-size: .85rem; font-weight: 400; }
+.proximos .panel-cab select { width: auto; margin: 0 0 0 .25rem; padding: .2rem .4rem; }
+.prox-fila { border-bottom: 1px solid var(--border); font-size: .9rem; }
+.prox-fila:last-child { border-bottom: 0; }
+.prox-fila summary { display: grid; grid-template-columns: minmax(6rem, 10rem) 1fr auto; gap: .25rem .75rem; align-items: baseline; padding: .45rem 0; cursor: pointer; }
+.prox-fila.pronto .prox-monto { color: var(--warn); font-weight: 700; }
+.prox-monto { font-weight: 600; font-variant-numeric: tabular-nums; }
+.prox-cuotas { margin: 0 0 .5rem 1rem; padding: 0; list-style: none; color: var(--muted); font-size: .85rem; }
+@media (max-width: 560px) { .prox-fila summary { grid-template-columns: 1fr auto; } .prox-fila summary span:nth-child(2) { grid-column: 1 / -1; order: 3; } }
+.prox-fila summary, .prox-fila summary strong { color: var(--text); }
+.prox-fila.pronto summary .prox-monto { color: var(--warn); }
+.prox-fila summary { list-style: none; }
+.prox-fila summary::-webkit-details-marker { display: none; }
+.prox-fila summary::after { content: none; }

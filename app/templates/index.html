@@ -5,6 +5,20 @@
   <p class="msg warn">Todavía no vinculaste tu Firefly III. <a href="/ajustes">Andá a Ajustes</a> y cargá la URL y el token.</p>
 </section>
 {% else %}
+<section id="proximos" class="card panel proximos" hidden>
+  <header class="panel-cab">
+    <h2>Próximos pagos</h2>
+    <label class="inline">Vencen en los próximos
+      <select id="prox-dias"><option value="7">7 días</option><option value="15">15 días</option><option value="30">30 días</option></select>
+    </label>
+  </header>
+  <div class="panel-cuerpo">
+    <p id="prox-resumen" class="hint"></p>
+    <div id="prox-lista"></div>
+    <p class="hint">Tocá una tarjeta para ver qué cuotas incluye ese pago.</p>
+  </div>
+</section>
+
 <div class="grid">
   <section class="card panel">
     <header class="panel-cab"><h1>Nueva compra en cuotas</h1></header>
@@ -96,4 +110,4 @@
 </dialog>
 {% endif %}
 {% endblock %}
-{% block scripts %}{% if vinculado %}<script src="/static/app.js"></script>{% endif %}{% endblock %}
+{% block scripts %}{% if vinculado %}<script src="/static/proximos.js"></script><script src="/static/app.js"></script>{% endif %}{% endblock %}

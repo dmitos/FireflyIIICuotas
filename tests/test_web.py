@@ -601,3 +601,16 @@ def test_simular_valida_y_requiere_csrf(client):
     assert client.post("/api/simular", headers=h, json={**base, "opciones": []}).status_code == 422
     assert client.post("/api/simular", json={**base, "opciones": [3]}).status_code in (400, 403)
     assert client.get("/simulador").status_code == 200
+
+
+def test_proximos_pagos_usa_valores_de_firefly_y_excluye_borradas(client):
+    h = cargar_tv(client, registrar(client))
+    r = client.get("/api/proximos?desde=2026-11-01&dias=7").json()
+    (t,) = r["tarjetas"]
+    assert t["nombre"] and t["cuotas"][0]["descripcion"] and t["cuotas"][0]["n"] == 1
+    primera = t["fecha"]
+    FalsoFirefly.remotas = {"101": None}
+    client.post("/api/sincronizar", headers=h, json={"desde": "2026-11-01"})
+    despues = client.get("/api/proximos?desde=2026-11-01&dias=7").json()
+    assert despues["tarjetas"][0]["fecha"] > primera  # la cuota borrada en Firefly ya no cuenta
+    assert client.get("/api/proximos?dias=0").status_code == 422
