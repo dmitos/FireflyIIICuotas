@@ -17,7 +17,7 @@ function el(tag, texto, clase) {
 
 const fechaLegible = (iso) => iso.split("-").reverse().join("/");
 
-function tarjeta(c) {
+function tarjetaFila(c) {
   const hoy = hoyISO();
   const faltan = c.cuotas.filter((q) => q.fecha > hoy).length;
   // en una importada faltan las cuotas anteriores a la primera que se ve: se cuentan como pagadas
@@ -98,12 +98,33 @@ function tarjeta(c) {
   return det;
 }
 
+// Para buscar sin importar mayúsculas ni acentos.
+const normalizar = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+// Lo que se busca de una compra: descripción, tarjeta, monto y fecha (en las dos formas de escribirla).
+const textoCompra = (c) => normalizar([c.descripcion, c.tarjeta, c.moneda, c.total, c.fecha_compra, fechaLegible(c.fecha_compra)].join(" "));
+
 function pintar() {
   const todas = $("#ver-completadas").checked;
   const hoy = hoyISO();
-  const visibles = compras.filter((c) => todas || c.cuotas.some((q) => q.fecha > hoy));
-  lista.replaceChildren(...visibles.map(tarjeta));
+  const palabras = normalizar($("#h-filtro").value).split(/\s+/).filter(Boolean);
+  const tarjeta = $("#h-tarjeta").value;
+  const base = compras.filter((c) => todas || c.cuotas.some((q) => q.fecha > hoy));
+  const visibles = base.filter((c) => (!tarjeta || c.tarjeta === tarjeta) && palabras.every((p) => textoCompra(c).includes(p)));
+  lista.replaceChildren(...visibles.map(tarjetaFila));
+  const filtrando = palabras.length > 0 || tarjeta !== "";
+  $("#h-cuenta").textContent = filtrando ? `${visibles.length} de ${base.length}` : "";
+  $("#vacio-historial").textContent = filtrando && base.length ? "Ninguna compra coincide con la búsqueda." : "No hay compras para mostrar.";
   $("#vacio-historial").hidden = visibles.length > 0;
+}
+
+// Las tarjetas que aparecen en el historial, conservando la elegida si sigue existiendo.
+function llenarTarjetas() {
+  const sel = $("#h-tarjeta"), elegida = sel.value;
+  const nombres = [...new Set(compras.map((c) => c.tarjeta))].sort((a, b) => a.localeCompare(b));
+  sel.replaceChildren(Object.assign(el("option", "Todas las tarjetas"), { value: "" }),
+    ...nombres.map((n) => Object.assign(el("option", n), { value: n })));
+  sel.value = nombres.includes(elegida) ? elegida : "";
 }
 
 async function cargar() {
@@ -113,6 +134,7 @@ async function cargar() {
     mostrar(msg, e.message, "error");
     return;
   }
+  llenarTarjetas();
   pintar();
 }
 
@@ -170,6 +192,8 @@ $("#btn-sincronizar").addEventListener("click", async (ev) => {
 });
 
 $("#ver-completadas").addEventListener("change", pintar);
+$("#h-filtro").addEventListener("input", pintar);
+$("#h-tarjeta").addEventListener("change", pintar);
 cargar();
 
 // ── importar cuotas cargadas a mano ───────────────────────────────

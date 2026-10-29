@@ -50,6 +50,13 @@
 
   <section class="card panel">
     <header class="panel-cab"><h2>Compras</h2></header>
+    <div class="panel-cuerpo hist-filtros">
+      <div class="barra">
+        <input id="h-filtro" type="search" placeholder="Buscar por descripción, tarjeta, monto o fecha…" autocomplete="off" aria-label="Buscar compras">
+        <select id="h-tarjeta" aria-label="Tarjeta"><option value="">Todas las tarjetas</option></select>
+        <small id="h-cuenta" class="hint"></small>
+      </div>
+    </div>
     <div id="lista"></div>
     <p id="vacio-historial" class="hint panel-cuerpo" hidden>No hay compras para mostrar.</p>
   </section>
