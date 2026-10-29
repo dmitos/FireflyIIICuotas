@@ -88,6 +88,11 @@ function tarjetaFila(c) {
   editar.title = desviadas.length ? "Resolvé primero las diferencias con Firefly III" : "";
   editar.addEventListener("click", () => abrirEditar(c));
   acc.append(editar);
+  const repetir = el("button", "Repetir");
+  repetir.type = "button";
+  repetir.title = "Abrir «Nueva compra» con estos datos";
+  repetir.addEventListener("click", () => repetirCompra(c, repetir));
+  acc.append(repetir);
   const btn = el("button", "Anular compra", "peligro");
   btn.type = "button";
   btn.addEventListener("click", () => anular(c, btn));
@@ -439,3 +444,24 @@ $("#ed-cancelar").addEventListener("click", () => dlgEd.close());
 $("#ed-mover").addEventListener("input", vistaFechas);
 $("#ed-unidad").addEventListener("change", vistaFechas);
 $("#ed-form").addEventListener("submit", (ev) => ev.preventDefault());
+
+
+// ── repetir una compra ────────────────────────────────────────────
+// Abre «Nueva compra» con tarjeta, descripción, cuotas, categoría, presupuesto y destino de esta compra.
+// El monto y la fecha quedan para completar. Categoría, presupuesto y destino solo viven en Firefly: se leen de ahí.
+async function repetirCompra(c, btn) {
+  const q = new URLSearchParams({ tarjeta: c.cuenta_id, descripcion: c.descripcion, cuotas: String(c.n_cuotas) });
+  btn.disabled = true;
+  try {
+    const f = await api(`/api/compras/${c.batch_id}/firefly`);
+    for (const k of ["categoria", "presupuesto", "destino"]) {
+      if (f[k].igual && f[k].valor) q.set(k, f[k].valor.nombre);  // si varía entre cuotas, no se copia
+    }
+  } catch (e) {
+    if (!confirm(`No pude leer la categoría, el presupuesto y el destino en Firefly III (${e.message}).\n\n¿Repetir la compra sin esos datos?`)) {
+      btn.disabled = false;
+      return;
+    }
+  }
+  location.href = `/?${q}`;
+}

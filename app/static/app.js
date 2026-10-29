@@ -64,24 +64,29 @@ async function cargarDatos(refrescar = false) {
   cargarProyeccion();
 }
 
-// «Usar esta opción» del simulador llega con los datos en la URL: se completa el formulario y se limpia la barra.
+// «Usar esta opción» del simulador y «Repetir» del historial llegan con los datos en la URL:
+// se completa el formulario y se limpia la barra. Si falta el monto (repetir), queda para completar.
 function precargarDesdeSimulador() {
   const q = new URLSearchParams(location.search);
-  if (!q.has("cuotas") || !q.has("monto")) return;
+  if (!q.has("cuotas")) return;
   if (d_tarjeta(q.get("tarjeta"))) {
     campos.tarjeta.value = q.get("tarjeta");
     alElegirTarjeta();
   }
   campos.descripcion.value = (q.get("descripcion") || "").slice(0, 200);
-  campos.monto.value = q.get("monto");
+  campos.monto.value = q.get("monto") || "";
   campos.cuotas.value = q.get("cuotas");
+  for (const [k, lista] of [["categoria", "categorias"], ["presupuesto", "presupuestos"], ["destino", "destinos"]]) {
+    const hit = (estado.datos[lista] || []).find((i) => i.nombre.toLowerCase() === (q.get(k) || "").trim().toLowerCase());
+    if (hit) campos[k].value = hit.nombre;  // si ya no existe en Firefly, queda vacío
+  }
   campos.fecha.value = q.get("fecha") || campos.fecha.value;
   if (q.get("cierre")) campos.cierre.value = q.get("cierre");
   if (q.get("pago")) campos.pago.value = q.get("pago");
   estado.cierreManual = /^\d{4}-\d{2}-\d{2}$/.test(q.get("cierre_resumen") || "") ? q.get("cierre_resumen") : "";
   history.replaceState(null, "", location.pathname);
   recalcular();
-  if (!campos.descripcion.value) campos.descripcion.focus();
+  (campos.descripcion.value ? (campos.monto.value ? campos.cuotas : campos.monto) : campos.descripcion).focus();
 }
 const d_tarjeta = (id) => (estado.datos?.tarjetas || []).some((t) => t.id === id);
 
