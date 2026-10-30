@@ -319,7 +319,23 @@ function armarPayload() {
   };
 }
 
-function abrirConfirmacion() {
+// Avisa si ya hay una compra parecida (no bloquea: se puede cargar igual). Sin respuesta, simplemente no avisa.
+async function avisarSiHayParecida() {
+  const aviso = $("#aviso-duplicada"), t = tarjetaActual();
+  aviso.hidden = true;
+  try {
+    const q = new URLSearchParams({ cuenta_id: t.id, descripcion: campos.descripcion.value.trim(),
+      total: campos.monto.value.trim(), fecha_compra: campos.fecha.value });
+    const { parecidas } = await api(`/api/parecidas?${q}`);
+    if (!parecidas.length) return;
+    const lista = parecidas.slice(0, 3).map((c) => `${c.descripcion}, ${fechaLegible(c.fecha_compra)}, ${c.moneda} ${formatoMonto(c.total)}`);
+    const enlace = Object.assign(document.createElement("a"), { href: "/compras", textContent: "Ver historial" });
+    aviso.replaceChildren(`Ya cargaste algo parecido: ${lista.join(" · ")}. Podés cargarla igual. `, enlace);
+    aviso.hidden = false;
+  } catch { /* el aviso es opcional */ }
+}
+
+async function abrirConfirmacion() {
   const errEl = $("#error-form");
   try {
     armarPayload();
@@ -328,6 +344,7 @@ function abrirConfirmacion() {
     return;
   }
   mostrar(errEl, "", "");
+  await avisarSiHayParecida();
   const t = tarjetaActual();
   const dl = $("#resumen");
   const items = [

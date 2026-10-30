@@ -396,6 +396,18 @@ def test_liberacion_usa_valores_de_firefly_y_requiere_sesion(client):
     assert client.get("/api/liberacion").status_code == 401
 
 
+def test_parecidas_avisa_de_compras_ya_cargadas(client):
+    h = cargar_tv(client, registrar(client))  # TV, tarjeta 5, 15/10/2026, total 100.00
+    q = "cuenta_id=5&descripcion=tv&total=100&fecha_compra=2026-10-17"
+    (p,) = client.get(f"/api/parecidas?{q}").json()["parecidas"]
+    assert (p["descripcion"], p["total"], p["fecha_compra"]) == ("TV", "100.00", "2026-10-15")
+    assert client.get("/api/parecidas?" + q.replace("=tv", "=heladera")).json()["parecidas"] == []
+    assert client.get("/api/parecidas?" + q.replace("cuenta_id=5", "cuenta_id=9")).json()["parecidas"] == []
+    assert client.get("/api/parecidas?cuenta_id=5&descripcion=tv&total=0&fecha_compra=2026-10-17").status_code == 422
+    client.post("/api/logout", headers=h)
+    assert client.get(f"/api/parecidas?{q}").status_code == 401
+
+
 def test_proyeccion_valida_meses_y_requiere_sesion(client):
     csrf = registrar(client)
     client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())

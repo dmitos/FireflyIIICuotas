@@ -117,3 +117,24 @@ def test_cierre_a_mano_fuera_de_rango():
         calcular_fechas(date(2026, 10, 7), 5, 6, 1, cierre_resumen=date(2026, 10, 6))
     with pytest.raises(ValueError, match="cierre del resumen"):
         calcular_fechas(date(2026, 10, 7), 5, 6, 1, cierre_resumen=date(2027, 10, 5))
+
+
+def _c(desc="Notebook Samsung", total="36000", fecha="2026-10-04", cuenta="5"):
+    return {"cuenta_id": cuenta, "descripcion": desc, "total": total, "fecha_compra": fecha}
+
+
+def test_compra_parecida_ignora_mayusculas_acentos_y_contenida():
+    from app.cuotas import es_compra_parecida
+    assert es_compra_parecida(_c("notebook samsung"), _c())
+    assert es_compra_parecida(_c("Notebook"), _c())
+    assert es_compra_parecida(_c("Camión", fecha="2026-10-05"), _c("camion"))
+
+
+def test_compra_parecida_exige_tarjeta_monto_y_fecha_cercanos():
+    from app.cuotas import es_compra_parecida
+    assert not es_compra_parecida(_c(cuenta="7"), _c())
+    assert not es_compra_parecida(_c(total="45000"), _c())
+    assert es_compra_parecida(_c(total="36100"), _c())  # dentro de la tolerancia
+    assert not es_compra_parecida(_c(fecha="2026-10-20"), _c())
+    assert not es_compra_parecida(_c("TV"), _c("Notebook Samsung"))
+    assert not es_compra_parecida(_c("a"), _c("Banana"))  # una letra suelta no cuenta como contenida

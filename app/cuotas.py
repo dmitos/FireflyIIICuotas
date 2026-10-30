@@ -1,5 +1,6 @@
 """Lógica de fechas, montos y descripciones de las cuotas (sin dependencias de web ni API)."""
 
+import unicodedata
 from calendar import monthrange
 from datetime import date
 from decimal import Decimal
@@ -102,3 +103,25 @@ def generar_cuotas(
         }
         for i, (f, m) in enumerate(zip(fechas, montos), 1)
     ]
+
+
+def _sin_acentos(texto: str) -> str:
+    base = unicodedata.normalize("NFD", texto.strip().lower())
+    return " ".join("".join(c for c in base if not unicodedata.combining(c)).split())
+
+
+def es_compra_parecida(nueva: dict, existente: dict, dias: int = 7, tolerancia: Decimal = Decimal("0.02")) -> bool:
+    """
+    ¿La compra `nueva` parece repetir a `existente`? Misma tarjeta, descripción igual o contenida en la otra
+    (sin mayúsculas ni acentos), total dentro de `tolerancia` y fecha de compra a no más de `dias` días.
+    Cada compra trae: cuenta_id, descripcion, total y fecha_compra (ISO).
+    """
+    if nueva["cuenta_id"] != existente["cuenta_id"]:
+        return False
+    a, b = _sin_acentos(nueva["descripcion"]), _sin_acentos(existente["descripcion"])
+    if not a or not b or not (a == b or (min(len(a), len(b)) >= 3 and (a in b or b in a))):
+        return False
+    ta, tb = Decimal(nueva["total"]), Decimal(existente["total"])
+    if abs(ta - tb) > max(ta, tb) * tolerancia:
+        return False
+    return abs((date.fromisoformat(nueva["fecha_compra"]) - date.fromisoformat(existente["fecha_compra"])).days) <= dias

@@ -688,6 +688,28 @@ def listar_compras(user: dict = Depends(usuario_actual)):
     ]}
 
 
+@app.get("/api/parecidas")
+def compras_parecidas(
+    cuenta_id: str = Query(max_length=40),
+    descripcion: str = Query(max_length=255),
+    total: Decimal = Query(gt=0, max_digits=15),
+    fecha_compra: date = Query(),
+    user: dict = Depends(usuario_actual),
+):
+    """Compras ya cargadas que se parecen a la que se está por cargar (misma tarjeta, descripción, total y fecha)."""
+    nueva = {"cuenta_id": cuenta_id, "descripcion": descripcion, "total": str(total), "fecha_compra": fecha_compra.isoformat()}
+    with db.conexion() as c:
+        filas = c.execute(
+            "SELECT batch_id, descripcion, cuenta_id, moneda, total, fecha_compra FROM compras "
+            "WHERE user_id = ? AND cuenta_id = ? ORDER BY fecha_compra DESC",
+            (user["id"], cuenta_id),
+        ).fetchall()
+    return {"parecidas": [
+        {k: f[k] for k in ("batch_id", "descripcion", "moneda", "total", "fecha_compra")}
+        for f in filas if cuotas.es_compra_parecida(nueva, dict(f))
+    ]}
+
+
 @app.get("/api/proyeccion")
 def api_proyeccion(
     meses: int = Query(6, ge=1, le=24),
