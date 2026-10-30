@@ -79,3 +79,53 @@ def proximos_pagos(filas: list[dict], desde: date, dias: int) -> dict:
                            key=lambda t: (t["fecha"], t["nombre"].lower())),
         "ventana": {m: {"total": str(v["total"]), "cantidad": v["cantidad"]} for m, v in sorted(ventana.items())},
     }
+
+
+def liberacion(filas: list[dict], desde: date, topes: dict[str, str] | None = None) -> dict:
+    """
+    Cuándo termina cada compra y cuánto dinero mensual se libera. Considera las cuotas desde `desde`
+    (inclusive) sin límite de meses. Por moneda: `libre` es el mes de la última cuota, `meses` lista los meses
+    en que termina alguna compra con lo que se libera (la cuota mensual de esas compras) y `bajo_tope` el primer
+    mes cuyo total cae al tope mensual (None si no hay tope o ya se está por debajo).
+    Cada fila trae: fecha (ISO), monto, batch_id, descripcion, cuenta_nombre, moneda y n_cuotas.
+    """
+    compras: dict[tuple[str, str], dict] = {}
+    totales: dict[str, dict[str, Decimal]] = {}
+    for f in filas:
+        if f["fecha"] < desde.isoformat():
+            continue
+        monto, mes = Decimal(f["monto"]), f["fecha"][:7]
+        t = totales.setdefault(f["moneda"], {})
+        t[mes] = t.get(mes, Decimal(0)) + monto
+        c = compras.setdefault((f["moneda"], f["batch_id"]), {
+            "descripcion": f["descripcion"], "tarjeta": f["cuenta_nombre"], "moneda": f["moneda"],
+            "fin": mes, "restantes": 0, "monto": Decimal(0)})
+        c["restantes"] += 1
+        if mes > c["fin"]:
+            c["fin"], c["monto"] = mes, Decimal(0)
+        if mes == c["fin"]:
+            c["monto"] += monto  # lo que se paga de esta compra en su último mes
+
+    monedas = []
+    for moneda in sorted(totales):
+        lista = sorted((c for (m, _), c in compras.items() if m == moneda),
+                       key=lambda c: (c["fin"], c["descripcion"].lower()))
+        por_mes: dict[str, dict] = {}
+        for c in lista:
+            r = por_mes.setdefault(c["fin"], {"mes": c["fin"], "libera": Decimal(0), "compras": 0})
+            r["libera"] += c["monto"]
+            r["compras"] += 1
+        libre = lista[-1]["fin"]
+        bajo_tope = None
+        tope = Decimal((topes or {}).get(moneda) or 0)
+        if tope:
+            meses = rango_meses(desde, 1200)
+            hasta = meses.index(libre) + 1  # el mes siguiente al último ya está en cero
+            if totales[moneda].get(meses[0], Decimal(0)) > tope:
+                bajo_tope = next(m for m in meses[1:hasta + 1] if totales[moneda].get(m, Decimal(0)) <= tope)
+        monedas.append({
+            "moneda": moneda, "libre": libre, "bajo_tope": bajo_tope, "tope": str(tope) if tope else None,
+            "meses": [{**r, "libera": str(r["libera"])} for r in sorted(por_mes.values(), key=lambda r: r["mes"])],
+            "compras": [{**c, "monto": str(c["monto"])} for c in lista],
+        })
+    return {"desde": desde.isoformat(), "monedas": monedas}

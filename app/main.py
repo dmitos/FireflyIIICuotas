@@ -709,6 +709,21 @@ def api_proyeccion(
     return {**proyeccion.proyectar([dict(f) for f in filas], desde, meses), "topes": topes_usuario(user["id"])}
 
 
+@app.get("/api/liberacion")
+def api_liberacion(desde: date | None = None, user: dict = Depends(usuario_actual)):
+    """Fin de cada compra y dinero mensual que se libera, sin límite de meses (desde = hoy, lo manda el navegador)."""
+    desde = desde or date.today()
+    with db.conexion() as c:
+        filas = c.execute(
+            "SELECT COALESCE(b.ff_fecha, b.fecha) AS fecha, COALESCE(b.ff_monto, b.monto) AS monto, b.batch_id, "
+            "k.cuenta_nombre, k.moneda, k.descripcion, k.n_cuotas "
+            "FROM batches b JOIN compras k ON k.user_id = b.user_id AND k.batch_id = b.batch_id "
+            "WHERE b.user_id = ? AND b.estado IS NOT 'borrada' AND COALESCE(b.ff_fecha, b.fecha) >= ?",
+            (user["id"], desde.isoformat()),
+        ).fetchall()
+    return proyeccion.liberacion([dict(f) for f in filas], desde, topes_usuario(user["id"]))
+
+
 @app.get("/api/proximos")
 def api_proximos(
     dias: int = Query(7, ge=1, le=60),

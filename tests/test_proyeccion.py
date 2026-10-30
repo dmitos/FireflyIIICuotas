@@ -66,3 +66,31 @@ def test_proximos_pagos_sin_cuotas():
     from app.proyeccion import proximos_pagos
     r = proximos_pagos([_f("2026-01-01", "10.00")], date(2026, 11, 1), 7)
     assert r["tarjetas"] == [] and r["ventana"] == {}
+
+
+def _l(fecha, monto, batch, desc="TV", moneda="UYU"):
+    return {"fecha": fecha, "monto": monto, "batch_id": batch, "descripcion": desc, "cuenta_nombre": "BBVA", "moneda": moneda}
+
+
+def test_liberacion_fin_de_cada_compra_y_dinero_que_se_libera():
+    from app.proyeccion import liberacion
+    filas = [_l("2026-11-10", "100.00", "a"), _l("2026-12-10", "100.00", "a"),
+             _l("2026-11-10", "50.00", "b", desc="Cel"), _l("2027-01-10", "50.00", "b", desc="Cel"),
+             _l("2026-10-10", "999.00", "c"),  # ya vencida: no cuenta
+             _l("2026-11-12", "20.00", "d", desc="Visa", moneda="USD")]
+    r = liberacion(filas, date(2026, 11, 1))
+    usd, uyu = r["monedas"]
+    assert (uyu["moneda"], uyu["libre"]) == ("UYU", "2027-01")
+    assert [(m["mes"], m["libera"]) for m in uyu["meses"]] == [("2026-12", "100.00"), ("2027-01", "50.00")]
+    assert [(c["descripcion"], c["fin"], c["restantes"]) for c in uyu["compras"]] == [("TV", "2026-12", 2), ("Cel", "2027-01", 2)]
+    assert (usd["moneda"], usd["libre"], usd["bajo_tope"]) == ("USD", "2026-11", None)
+
+
+def test_liberacion_marca_el_mes_en_que_se_baja_del_tope():
+    from app.proyeccion import liberacion
+    filas = [_l("2026-11-10", "100.00", "a"), _l("2026-12-10", "100.00", "a"),
+             _l("2026-11-10", "80.00", "b", desc="Cel"), _l("2026-12-10", "80.00", "b", desc="Cel"),
+             _l("2027-01-10", "80.00", "b", desc="Cel")]
+    assert liberacion(filas, date(2026, 11, 1), {"UYU": "100"})["monedas"][0]["bajo_tope"] == "2027-01"
+    assert liberacion(filas, date(2026, 11, 1), {"UYU": "500"})["monedas"][0]["bajo_tope"] is None  # ya está por debajo
+    assert liberacion([], date(2026, 11, 1))["monedas"] == []

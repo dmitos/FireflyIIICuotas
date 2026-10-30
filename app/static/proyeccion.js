@@ -4,7 +4,7 @@ const msg = $("#msg-proyeccion"), tabla = $("#tabla-proyeccion"), graficos = $("
 const MESES_MAX = 12;       // se pide siempre este rango: el selector solo recorta, así los colores no cambian
 const ALTO = 260, MARGEN = { izq: 44, der: 8, arriba: 12, abajo: 34 };
 const SVG = "http://www.w3.org/2000/svg";
-let proy = null, compras = [];
+let proy = null, compras = [], liberacion = null;
 
 function hoyISO() {
   const d = new Date();
@@ -338,6 +338,29 @@ function ganttCompras(p, color) {
   return caja;
 }
 
+// ── cuándo me libero: fin de cada compra y dinero que se libera ───
+function pintarLiberacion(lib) {
+  const cont = $("#vista-liberacion");
+  cont.replaceChildren();
+  if (!lib || !lib.monedas.length) return;
+  for (const m of lib.monedas) {
+    const caja = el("section", undefined, "grafico");
+    caja.append(el("h2", `Cuándo me libero · ${m.moneda}`));
+    caja.append(el("p", `Libre de cuotas en ${nombreMes(m.libre)}.`, "lib-titular"));
+    if (m.bajo_tope) caja.append(el("p", `Bajás del tope mensual de ${m.moneda} ${formatoMonto(m.tope)} en ${nombreMes(m.bajo_tope)}.`, "hint"));
+
+    const lista = el("ul", undefined, "lib-meses");
+    for (const r of m.meses) {
+      const li = el("li");
+      li.append(el("strong", nombreMes(r.mes)), ` termina${r.compras === 1 ? "" : "n"} ${r.compras} compra${r.compras === 1 ? "" : "s"}: se liberan ${m.moneda} ${formatoMonto(r.libera)} por mes`);
+      lista.append(li);
+    }
+    caja.append(lista);
+
+    cont.append(caja);
+  }
+}
+
 function pintar() {
   const p = recortar(proy, Number($("#meses").value));
   const hay = p.tarjetas.length > 0;
@@ -345,11 +368,12 @@ function pintar() {
   $("#detalle").hidden = !hay;
   $("#vacio-proyeccion").hidden = hay;
   graficos.replaceChildren();
+  $("#vista-compras").replaceChildren();
   if (!hay) return;
   const color = colorDe([...proy.tarjetas.map((t) => t.id), ...compras.map((c) => c.cuenta_id)]);
   graficos.append(...p.monedas.map((mo) => graficoMoneda(p, mo, color)));
   const gantt = ganttCompras(p, color);
-  if (gantt) graficos.append(gantt);
+  if (gantt) $("#vista-compras").append(gantt);
   pintarTabla(p);
 }
 
@@ -366,8 +390,21 @@ async function cargar() {
   } catch {
     compras = []; // el cronograma es un extra: sin él quedan los gráficos de montos
   }
+  try {
+    liberacion = await api(`/api/liberacion?desde=${hoyISO()}`);
+  } catch {
+    liberacion = null; // es informativo: sin esto queda el resto de la pantalla
+  }
   pintar();
+  pintarLiberacion(liberacion);
 }
+
+// una sola vista a la vez: montos por mes, cuándo me libero o compra por compra
+const vistas = { mensual: $("#vista-mensual"), liberacion: $("#vista-liberacion"), compras: $("#vista-compras") };
+document.querySelectorAll(".pestanas [data-vista]").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".pestanas [data-vista]").forEach((o) => o.setAttribute("aria-selected", String(o === b)));
+  for (const [k, v] of Object.entries(vistas)) v.hidden = k !== b.dataset.vista;
+}));
 
 $("#meses").addEventListener("change", pintar);
 cargar();

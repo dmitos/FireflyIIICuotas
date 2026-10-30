@@ -13,12 +13,21 @@
       </select>
     </label>
     <p id="msg-proyeccion" class="msg" hidden></p>
-    <div id="graficos"></div>
-    <div id="detalle" hidden>
-      <h2>Detalle</h2>
-      <div class="tabla-wrap"><table id="tabla-proyeccion"></table></div>
+    <div class="pestanas" role="tablist">
+      <button type="button" role="tab" data-vista="mensual" aria-selected="true">Por mes</button>
+      <button type="button" role="tab" data-vista="liberacion" aria-selected="false">Cuándo me libero</button>
+      <button type="button" role="tab" data-vista="compras" aria-selected="false">Compra por compra</button>
     </div>
-    <p id="vacio-proyeccion" class="hint" hidden>No hay cuotas pendientes en este período.</p>
+    <div id="vista-mensual">
+      <div id="graficos"></div>
+      <div id="detalle" hidden>
+        <h2>Detalle</h2>
+        <div class="tabla-wrap"><table id="tabla-proyeccion"></table></div>
+      </div>
+      <p id="vacio-proyeccion" class="hint" hidden>No hay cuotas pendientes en este período.</p>
+    </div>
+    <div id="vista-liberacion" hidden></div>
+    <div id="vista-compras" hidden></div>
     <p class="hint">Solo incluye compras cargadas desde esta app: lo que se cargue a mano en Firefly III no se refleja acá. Para detectar cuotas borradas o cambiadas allá, usá «Sincronizar» en el historial.</p>
     </div>
   </section>

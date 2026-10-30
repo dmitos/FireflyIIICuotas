@@ -387,6 +387,15 @@ def test_proyeccion_agrupa_cuotas_pendientes(client):
     assert client.get("/proyeccion").status_code == 200
 
 
+def test_liberacion_usa_valores_de_firefly_y_requiere_sesion(client):
+    h = cargar_tv(client, registrar(client))
+    r = client.get("/api/liberacion?desde=2026-11-01").json()
+    (m,) = r["monedas"]
+    assert m["compras"][0]["fin"] == m["libre"] and m["meses"][-1]["mes"] == m["libre"]
+    client.post("/api/logout", headers=h)
+    assert client.get("/api/liberacion").status_code == 401
+
+
 def test_proyeccion_valida_meses_y_requiere_sesion(client):
     csrf = registrar(client)
     client.post("/api/cargar", headers={"X-CSRF-Token": csrf}, json=payload())

@@ -143,6 +143,13 @@ tr.pico td { font-weight: 600; background: var(--warn-bg); }
 .fila-cierre input { width: auto; }
 .lienzo .tope { stroke: var(--err); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .lienzo .tope-et { fill: var(--text); font-size: 11px; font-weight: 600; }
+.lib-titular { font-size: 1.1rem; font-weight: 600; margin: 0 0 .25rem; }
+.lib-meses { list-style: none; padding: 0; margin: .5rem 0 0; font-size: .9rem; }
+.lib-meses li { padding: .2rem 0; }
+.pestanas { display: flex; gap: .25rem; margin: .75rem 0 .25rem; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.pestanas button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: .45rem .8rem;
+  color: var(--muted); font: inherit; font-size: .9rem; cursor: pointer; white-space: nowrap; width: auto; }
+.pestanas button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--serie-1); font-weight: 600; }
 .imp-grupo { align-items: flex-start; padding: .45rem 0; border-bottom: 1px solid var(--border); }
 .imp-grupo input { margin-top: .25rem; }
 
