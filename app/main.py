@@ -781,13 +781,13 @@ def listar_resumenes(user: dict = Depends(usuario_actual)):
             "WHERE b.user_id = ? AND b.estado IS NOT 'borrada' AND b.fecha IS NOT NULL",
             (user["id"],),
         ).fetchall()
-        pagos = c.execute(
+        filas_pagos = c.execute(
             "SELECT pago_id, cuenta_id, mes, fecha, monto, origen_nombre, monto_origen, importado FROM pagos "
             "WHERE user_id = ? ORDER BY fecha, created_at",
             (user["id"],),
         ).fetchall()
     pagos_de: dict[tuple[str, str], list[dict]] = {}
-    for p in pagos:
+    for p in filas_pagos:
         pagos_de.setdefault((p["cuenta_id"], p["mes"]), []).append(
             {**{k: p[k] for k in ("pago_id", "fecha", "monto", "origen_nombre", "monto_origen")},
              "importado": bool(p["importado"])})
@@ -805,7 +805,7 @@ def listar_resumenes(user: dict = Depends(usuario_actual)):
             "diferencia": format(Decimal(r["total"]) - cuotas_mes, "f"),
             "pagado": format(pagado, "f"), "saldo": format(Decimal(r["total"]) - pagado, "f"), "pagos": hechos,
         })
-    return {"resumenes": salida}
+    return {"resumenes": pagos.con_arrastre(salida), "tarjetas": pagos.deuda_por_tarjeta(salida, [dict(q) for q in cuotas])}
 
 
 @app.put("/api/resumenes")

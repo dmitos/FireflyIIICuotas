@@ -903,3 +903,15 @@ def test_varios_pagos_del_mismo_resumen_se_suman_y_el_estado_se_ajusta(client):
     client.post("/api/pagos/importar", headers=h, json={"desde": "2026-09-01", "elegidos": [{"firefly_id": "T7", "mes": "2026-11"}]})
     (r,) = client.get("/api/resumenes").json()["resumenes"]
     assert (r["pagado"], r["saldo"], len(r["pagos"])) == ("100.00", "0.00", 3)  # creados e importados suman juntos
+
+
+def test_arrastre_y_deuda_actual_de_la_tarjeta(client):
+    h = cargar_tv(client, registrar(client))   # cuotas: 33.33 (nov), 33.33 (dic), 33.34 (ene)
+    cargar_resumen(client, h, total="100.00", minimo="40.00", venc="2026-11-10")
+    cargar_resumen(client, h, total="150.00", minimo="50.00", venc="2026-12-10")
+    client.post("/api/pagos", headers=h, json=pago(monto="40.00"))   # del resumen de noviembre: quedan 60 sin pagar
+    r = client.get("/api/resumenes").json()
+    dic, nov = r["resumenes"]
+    assert (nov["arrastre"], dic["arrastre"], dic["saldo"]) == (None, "60.00", "150.00")
+    (t,) = r["tarjetas"]
+    assert (t["nombre"], t["deuda"], t["ultimo_mes"], t["desde"], t["por_vencer"]) == ("BBVA", "150.00", "2026-12", "2026-11", "33.34")

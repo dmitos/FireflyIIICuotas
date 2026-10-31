@@ -277,3 +277,9 @@ tr.pagos-detalle button.link { font-size: .8rem; }
 /* Resúmenes de tarjeta: tablas anchas que no cortan las acciones ni el selector de resumen */
 #tabla-importar select { min-width: 17rem; width: auto; margin: 0; }
 #tabla-importar td, #tabla-resumenes td { vertical-align: middle; }
+
+/* Deuda por tarjeta: una ficha por tarjeta */
+.deuda-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .75rem; margin-top: .25rem; }
+.ficha-deuda { border: 1px solid var(--border); border-radius: 8px; padding: .7rem .85rem; background: var(--bg); }
+.ficha-deuda .cifra { font-size: 1.25rem; font-weight: 700; margin: .15rem 0 .35rem; font-variant-numeric: tabular-nums; }
+.ficha-deuda ul { list-style: none; margin: 0; padding: 0; font-size: .82rem; color: var(--muted); display: grid; gap: .1rem; }

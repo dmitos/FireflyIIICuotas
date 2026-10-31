@@ -4,7 +4,7 @@ const R = {
   tarjeta: $("#r-tarjeta"), vencimiento: $("#r-vencimiento"), total: $("#r-total"), minimo: $("#r-minimo"),
   moneda: $("#r-moneda"), comparacion: $("#r-comparacion"), msg: $("#msg-resumen"),
 };
-let tarjetas = [], origenes = [], resumenes = [], seq = 0, resumenPago = null, pagoId = null;
+let tarjetas = [], origenes = [], resumenes = [], deudas = [], seq = 0, resumenPago = null, pagoId = null;
 
 const tarjetaActual = () => tarjetas.find((t) => t.id === R.tarjeta.value);
 const fechaLegible = (iso) => iso.split("-").reverse().join("/");
@@ -123,7 +123,7 @@ function detallePagos(r) {
   const tr = document.createElement("tr");
   tr.className = "pagos-detalle";
   const td = document.createElement("td");
-  td.colSpan = 9;
+  td.colSpan = 10;
   const lista = document.createElement("ul");
   for (const p of r.pagos) {
     const li = document.createElement("li");
@@ -154,10 +154,11 @@ function pintar(lista) {
   cuenta.textContent = `Mostrando ${visibles.length} de ${resumenes.length} resúmenes.`;
   $("#vacio-resumenes").textContent = resumenes.length ? "Ningún resumen coincide con el filtro." : "Todavía no cargaste ningún resumen.";
   const cab = document.createElement("tr");
-  ["Vencimiento", "Tarjeta", "Total", "Mínimo", "Cuotas", "Pagado", "Saldo", "Estado", ""].forEach((t, i) => {
+  ["Vencimiento", "Tarjeta", "Total", "Mínimo", "Arrastre", "Cuotas", "Pagado", "Saldo", "Estado", ""].forEach((t, i) => {
     const th = document.createElement("th");
     th.textContent = t;
-    if (i >= 2 && i <= 6) th.className = "num";
+    if (i === 4) th.title = "Lo que quedó sin pagar del resumen anterior (el total del banco ya lo incluye)";
+    if (i >= 2 && i <= 7) th.className = "num";
     cab.append(th);
   });
   const thead = document.createElement("thead");
@@ -194,12 +195,14 @@ function pintar(lista) {
     } else {
       pagado.textContent = "--";
     }
+    const arrastre = celda(!r.arrastre || Number(r.arrastre) === 0 ? "--" : formatoMonto(r.arrastre), "num");
+    if (r.arrastre === null) arrastre.title = "No hay resumen cargado del mes anterior";
     tr.append(
       celda(fechaLegible(r.vencimiento)),
       celda(`${r.cuenta_nombre} (${r.moneda})`),
       celda(formatoMonto(r.total), "num"),
       celda(r.minimo === null ? "--" : formatoMonto(r.minimo), "num"),
-      cuotas, pagado,
+      arrastre, cuotas, pagado,
       celda(formatoMonto(r.saldo), "num"),
       celdaEstado, acciones,
     );
@@ -209,9 +212,32 @@ function pintar(lista) {
   tabla.replaceChildren(thead, cuerpo);
 }
 
+// Una ficha por tarjeta con lo que se debe hoy: el saldo de su último resumen cargado.
+function pintarDeuda() {
+  $("#panel-deuda").hidden = !deudas.length;
+  $("#deuda-tarjetas").replaceChildren(...deudas.map((t) => {
+    const monto = Number(t.deuda);
+    const ficha = document.createElement("div");
+    ficha.className = "ficha-deuda";
+    const cifra = el("div", monto > 0 ? `${t.moneda} ${formatoMonto(t.deuda)}` : monto < 0 ? `A favor ${t.moneda} ${formatoMonto(String(-monto))}` : "Al día");
+    cifra.className = `cifra ${monto > 0 ? "warn-text" : "ok-text"}`;
+    const detalle = document.createElement("ul");
+    detalle.append(
+      el("li", `Al resumen que vence el ${fechaLegible(t.vencimiento)}`),
+      el("li", `Cuotas por vencer: ${Number(t.por_vencer) ? `${t.moneda} ${formatoMonto(t.por_vencer)}` : "--"}`),
+      el("li", `Datos desde ${nombreMes(t.desde)}`),
+    );
+    ficha.append(el("strong", `${t.nombre} (${t.moneda})`), cifra, detalle);
+    return ficha;
+  }));
+}
+
 async function cargarLista() {
   try {
-    pintar((await api("/api/resumenes")).resumenes);
+    const r = await api("/api/resumenes");
+    deudas = r.tarjetas;
+    pintar(r.resumenes);
+    pintarDeuda();
     const primero = resumenes.map((r) => r.vencimiento).sort()[0];
     if (primero && !$("#i-desde").value) {
       const d = new Date(`${primero}T00:00:00`);
