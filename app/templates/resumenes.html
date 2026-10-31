@@ -33,6 +33,16 @@
 </div>
 
 <div class="stack completo">
+  <section class="card panel">
+    <header class="panel-cab"><h2>Tarjetas y límites</h2></header>
+    <div class="panel-cuerpo">
+      <p class="hint">Agrupá las cuentas de Firefly III que son una misma tarjeta (por ejemplo, la de pesos y la de dólares) y cargá su límite en pesos. Cada tarjeta consume el límite a su manera con las compras en cuotas.</p>
+      <p id="msg-limites" class="msg" hidden></p>
+      <div id="lista-limites" class="deuda-grid"></div>
+      <button id="l-nueva" type="button">Agregar tarjeta</button>
+    </div>
+  </section>
+
   <section id="panel-deuda" class="card panel" hidden>
     <header class="panel-cab"><h2>Deuda por tarjeta</h2></header>
     <div class="panel-cuerpo">
@@ -77,6 +87,45 @@
     </div>
   </section>
 </div>
+<dialog id="dlg-tarjeta">
+  <h2 id="t-titulo">Tarjeta y límite</h2>
+  <form id="form-tarjeta" autocomplete="off">
+    <label>Nombre de la tarjeta <input id="t-nombre" maxlength="80" required placeholder="Ej: OCA"></label>
+    <fieldset class="cuentas-tarjeta">
+      <legend>Cuentas de Firefly III que son esta tarjeta</legend>
+      <div id="t-cuentas"></div>
+    </fieldset>
+    <div class="row2">
+      <label>Límite en pesos <input id="t-monto" type="number" min="0" step="any" inputmode="decimal" required placeholder="--"></label>
+      <label>Rige desde <input id="t-desde" type="date" required></label>
+    </div>
+    <label>Cómo consume el límite una compra en cuotas
+      <select id="t-modo">
+        <option value="total">Todas las cuotas: límite 5.000, compra de 2 cuotas de 1.000 → queda 3.000</option>
+        <option value="cuota">Solo una cuota: límite 5.000, compra de 2 cuotas de 1.000 → queda 4.000</option>
+      </select></label>
+    <p class="hint">Si el banco cambia el límite o el modo, cargá uno nuevo con su fecha: el historial se conserva.</p>
+    <p id="msg-tarjeta" class="msg" hidden></p>
+    <div class="acciones">
+      <button id="t-cancelar" type="button">Cancelar</button>
+      <button class="primary" type="submit">Guardar</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="dlg-calibrar">
+  <h2 id="c-titulo">Calibrar con el banco</h2>
+  <form id="form-calibrar" autocomplete="off">
+    <p class="hint">El banco puede consumir límite que la app no ve (intereses, comisiones, compras no cargadas). Cargá el disponible que te marca hoy y la app guarda la diferencia como ajuste. Es una foto de este día: volvé a calibrar cuando quieras.</p>
+    <label>Disponible que marca el banco hoy (pesos) <input id="c-banco" type="number" step="any" inputmode="decimal" required placeholder="--"></label>
+    <label>Tipo de cambio para los dólares <small>(opcional; si ya hay uno se mantiene)</small>
+      <input id="c-tc" type="number" min="0" step="any" inputmode="decimal" placeholder="--"></label>
+    <p id="msg-calibrar" class="msg" hidden></p>
+    <div class="acciones">
+      <button id="c-cancelar" type="button">Cancelar</button>
+      <button class="primary" type="submit">Calibrar</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="dlg-pago">
   <h2>Pagar resumen</h2>
   <p id="p-info" class="hint"></p>
@@ -101,4 +150,4 @@
 </dialog>
 {% endif %}
 {% endblock %}
-{% block scripts %}{% if vinculado %}<script src="/static/resumenes.js"></script>{% endif %}{% endblock %}
+{% block scripts %}{% if vinculado %}<script src="/static/resumenes.js"></script><script src="/static/limites.js"></script>{% endif %}{% endblock %}

@@ -915,3 +915,98 @@ def test_arrastre_y_deuda_actual_de_la_tarjeta(client):
     assert (nov["arrastre"], dic["arrastre"], dic["saldo"]) == (None, "60.00", "150.00")
     (t,) = r["tarjetas"]
     assert (t["nombre"], t["deuda"], t["ultimo_mes"], t["desde"], t["por_vencer"]) == ("BBVA", "150.00", "2026-12", "2026-11", "33.34")
+
+
+def limite(**extra):
+    return {"nombre": "BBVA", "cuentas": ["5"], "monto": "139125", "modo": "total", "desde": "2026-10-01"} | extra
+
+
+def test_tarjeta_fisica_agrupa_cuentas_y_guarda_el_limite_con_historial(client):
+    h = registrar(client)
+    h = {"X-CSRF-Token": h}
+    r = client.put("/api/limites", headers=h, json=limite(cuentas=["5", "6"], nombre="BBVA completa"))
+    assert r.status_code == 200
+    tid = r.json()["tarjeta_id"]
+    # un límite nuevo desde otra fecha se suma al historial; el vigente depende del día
+    client.put("/api/limites", headers=h, json=limite(tarjeta_id=tid, cuentas=["5", "6"], nombre="BBVA completa",
+                                                       monto="160000", modo="cuota", desde="2027-02-01"))
+    antes = client.get("/api/limites?hoy=2026-12-01").json()
+    (t,) = antes["tarjetas"]
+    assert (t["nombre"], [c["id"] for c in t["cuentas"]], len(t["limites"])) == ("BBVA completa", ["5", "6"], 2)
+    assert (t["vigente"]["monto"], t["vigente"]["modo"]) == ("139125", "total")
+    despues = client.get("/api/limites?hoy=2027-03-01").json()["tarjetas"][0]["vigente"]
+    assert (despues["monto"], despues["modo"]) == ("160000", "cuota")
+    assert antes["sin_agrupar"] == []
+
+
+def test_tarjeta_fisica_valida_cuentas_modo_y_pertenencia(client):
+    h = {"X-CSRF-Token": registrar(client)}
+    assert client.put("/api/limites", headers=h, json=limite(cuentas=["99"])).status_code == 400   # no existe en Firefly
+    assert client.put("/api/limites", headers=h, json=limite(cuentas=["5", "5"])).status_code == 400
+    assert client.put("/api/limites", headers=h, json=limite(cuentas=[])).status_code == 422
+    assert client.put("/api/limites", headers=h, json=limite(modo="mitad")).status_code == 422
+    assert client.put("/api/limites", headers=h, json=limite(monto="0")).status_code == 422
+    assert client.put("/api/limites", headers=h, json=limite(tarjeta_id=77)).status_code == 404
+    assert client.put("/api/limites", headers=h, json=limite()).status_code == 200
+    # una cuenta no puede estar en dos tarjetas físicas a la vez
+    r = client.put("/api/limites", headers=h, json=limite(nombre="Otra", cuentas=["5", "6"]))
+    assert r.status_code == 400 and "ya pertenece" in r.json()["detail"]
+    assert client.get("/api/limites").json()["sin_agrupar"][0]["id"] == "6"
+
+
+def test_borrar_tarjeta_fisica_borra_sus_limites_y_requiere_sesion(client):
+    csrf = registrar(client)
+    h = {"X-CSRF-Token": csrf}
+    tid = client.put("/api/limites", headers=h, json=limite()).json()["tarjeta_id"]
+    assert client.delete(f"/api/limites/{tid}", headers=h).json() == {"ok": True}
+    assert client.get("/api/limites").json()["tarjetas"] == []
+    assert len(client.get("/api/limites").json()["sin_agrupar"]) == 2   # las cuentas vuelven a quedar libres
+    assert client.delete(f"/api/limites/{tid}", headers=h).status_code == 404
+    client.post("/api/logout", headers=h)
+    assert client.get("/api/limites").status_code == 401
+
+
+def test_disponible_segun_el_modo_y_calibrado_con_el_banco(client):
+    h = cargar_tv(client, registrar(client))   # TV: 33.33 (nov), 33.33 (dic), 33.34 (ene)
+    tid = client.put("/api/limites", headers=h, json=limite(monto="1000", desde="2026-01-01")).json()["tarjeta_id"]
+    hoy = "hoy=2026-10-30"
+    d = client.get(f"/api/limites?{hoy}").json()["tarjetas"][0]["disponible"]
+    assert (d["consumo"], d["disponible"], d["ajuste"]) == ("100.00", "900.00", None)   # sin resumen: todas las cuotas futuras
+
+    cargar_resumen(client, h, total="40.00", minimo="10.00", venc="2026-11-10")   # sin pagos: se deben 40 del resumen de noviembre
+    d = client.get(f"/api/limites?{hoy}").json()["tarjetas"][0]["disponible"]
+    assert (d["deuda"], d["cuotas"], d["disponible"]) == ("40.00", "66.67", "893.33")   # + cuotas de diciembre y enero
+
+    client.put("/api/limites", headers=h, json=limite(tarjeta_id=tid, monto="1000", modo="cuota", desde="2026-02-01"))
+    d = client.get(f"/api/limites?{hoy}").json()["tarjetas"][0]["disponible"]
+    assert (d["cuotas"], d["disponible"]) == ("33.33", "926.67")   # modo cuota: solo la próxima cuota de la compra
+
+    # el banco dice que quedan 850: la diferencia (76.67) es consumo que la app no ve y queda como ajuste
+    r = client.put(f"/api/limites/{tid}/calibrar", headers=h, json={"disponible_banco": "850", "hoy": "2026-10-30"})
+    assert r.json() == {"ok": True, "ajuste": "76.67"}
+    d = client.get(f"/api/limites?{hoy}").json()["tarjetas"][0]["disponible"]
+    assert (d["ajuste"]["monto"], d["disponible"]) == ("76.67", "850.00")
+
+
+def test_disponible_con_dolares_pide_tipo_cambio_o_usa_el_de_los_pagos(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, cuenta="6", total="10.00", minimo=None, venc="2026-11-10")   # tarjeta en dólares: se deben 10 USD
+    tid = client.put("/api/limites", headers=h, json=limite(cuentas=["5", "6"], monto="1000", desde="2026-01-01")).json()["tarjeta_id"]
+    d = client.get("/api/limites?hoy=2026-10-30").json()["tarjetas"][0]["disponible"]
+    assert (d["falta_tipo_cambio"], d["tipo_cambio"]) == (True, None)
+    r = client.put(f"/api/limites/{tid}/calibrar", headers=h, json={"disponible_banco": "800", "hoy": "2026-10-30"})
+    assert r.status_code == 400 and "tipo de cambio" in r.json()["detail"]
+    ok = client.put(f"/api/limites/{tid}/calibrar", headers=h, json={"disponible_banco": "800", "tipo_cambio": "40", "hoy": "2026-10-30"})
+    assert ok.status_code == 200
+    d = client.get("/api/limites?hoy=2026-10-30").json()["tarjetas"][0]["disponible"]
+    assert (d["tipo_cambio"], d["tipo_cambio_origen"], d["falta_tipo_cambio"], d["disponible"]) == ("40", "manual", False, "800.00")
+
+
+def test_tipo_cambio_sale_del_ultimo_pago_en_dolares_si_no_hay_uno_manual(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, cuenta="6", total="100.00", minimo=None, venc="2026-11-10")
+    client.put("/api/limites", headers=h, json=limite(cuentas=["5", "6"], monto="10000", desde="2026-01-01"))
+    client.post("/api/pagos", headers=h, json=pago(cuenta_id="6", monto="50.00", monto_origen="2050.00"))   # 41 pesos por dólar
+    d = client.get("/api/limites?hoy=2026-10-30").json()["tarjetas"][0]["disponible"]
+    assert (d["tipo_cambio"], d["tipo_cambio_origen"], d["falta_tipo_cambio"]) == ("41.00", "pagos", False)
+    assert d["deuda"] == "2050.00"   # 50 USD que quedan del resumen, a 41

@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import config, cuotas, db, importar, pagos, proyeccion, security, sincronizar
+from . import config, cuotas, db, importar, limites, pagos, proyeccion, security, sincronizar
 from .firefly import Firefly, FireflyError, normalizar_url
 
 BASE = Path(__file__).parent
@@ -766,25 +766,25 @@ class ResumenIn(BaseModel):
         return self
 
 
-@app.get("/api/resumenes")
-def listar_resumenes(user: dict = Depends(usuario_actual)):
-    """Resúmenes cargados, cada uno con lo que la app calcula de cuotas para ese mes y la diferencia con el total."""
+def calcular_resumenes(user_id: int) -> tuple[list[dict], list[dict], list[dict]]:
+    """Resúmenes con lo calculado (cuotas, diferencia, pagado, saldo, pagos), las cuotas efectivas y los pagos."""
     with db.conexion() as c:
         resumenes = c.execute(
             "SELECT cuenta_id, mes, cuenta_nombre, moneda, vencimiento, total, minimo FROM resumenes "
             "WHERE user_id = ? ORDER BY vencimiento DESC, cuenta_nombre",
-            (user["id"],),
+            (user_id,),
         ).fetchall()
         cuotas = c.execute(
-            "SELECT k.cuenta_id, COALESCE(b.ff_fecha, b.fecha) AS fecha, COALESCE(b.ff_monto, b.monto) AS monto "
+            "SELECT k.cuenta_id, k.moneda, b.batch_id, b.n, COALESCE(b.ff_fecha, b.fecha) AS fecha, "
+            "COALESCE(b.ff_monto, b.monto) AS monto "
             "FROM batches b JOIN compras k ON k.user_id = b.user_id AND k.batch_id = b.batch_id "
             "WHERE b.user_id = ? AND b.estado IS NOT 'borrada' AND b.fecha IS NOT NULL",
-            (user["id"],),
+            (user_id,),
         ).fetchall()
         filas_pagos = c.execute(
             "SELECT pago_id, cuenta_id, mes, fecha, monto, origen_nombre, monto_origen, importado FROM pagos "
             "WHERE user_id = ? ORDER BY fecha, created_at",
-            (user["id"],),
+            (user_id,),
         ).fetchall()
     pagos_de: dict[tuple[str, str], list[dict]] = {}
     for p in filas_pagos:
@@ -805,7 +805,14 @@ def listar_resumenes(user: dict = Depends(usuario_actual)):
             "diferencia": format(Decimal(r["total"]) - cuotas_mes, "f"),
             "pagado": format(pagado, "f"), "saldo": format(Decimal(r["total"]) - pagado, "f"), "pagos": hechos,
         })
-    return {"resumenes": pagos.con_arrastre(salida), "tarjetas": pagos.deuda_por_tarjeta(salida, [dict(q) for q in cuotas])}
+    return salida, [dict(q) for q in cuotas], [dict(p) for p in filas_pagos]
+
+
+@app.get("/api/resumenes")
+def listar_resumenes(user: dict = Depends(usuario_actual)):
+    """Resúmenes cargados, cada uno con lo que la app calcula de cuotas para ese mes y la diferencia con el total."""
+    salida, cuotas, _ = calcular_resumenes(user["id"])
+    return {"resumenes": pagos.con_arrastre(salida), "tarjetas": pagos.deuda_por_tarjeta(salida, cuotas)}
 
 
 @app.put("/api/resumenes")
@@ -1009,6 +1016,167 @@ def importar_pagos(datos: ImportarPagosIn, user: dict = Depends(usuario_csrf)):
                 )
                 importados += 1
     return {"importados": importados, "omitidos": omitidos}
+
+
+# ── API: tarjetas físicas y su límite ─────────────────────────────
+
+class LimiteIn(BaseModel):
+    tarjeta_id: int | None = None   # None crea una tarjeta física nueva
+    nombre: str = Field(min_length=1, max_length=80)
+    cuentas: list[str] = Field(min_length=1, max_length=20)   # cuentas de Firefly que son esta tarjeta
+    monto: Decimal = Field(gt=0, max_digits=15, decimal_places=2)   # límite en pesos
+    modo: Literal["total", "cuota"]
+    desde: date   # desde cuándo rige este límite; la misma fecha lo reemplaza
+
+
+def disponible_de(user_id: int, tarjeta, cuentas: list[str], vigente: dict | None, hoy: date, calculados) -> dict | None:
+    """Disponible aproximado de una tarjeta física: límite − (consumo conocido + ajuste), con su desglose."""
+    if vigente is None:
+        return None
+    salida, cuotas, filas_pagos = calculados
+    deudas = {t["cuenta_id"]: t for t in pagos.deuda_por_tarjeta(salida, cuotas)}
+    monedas = {r["cuenta_id"]: r["moneda"] for r in salida} | {q["cuenta_id"]: q["moneda"] for q in cuotas}
+    cuentas_calc = [{"cuenta_id": i, "moneda": monedas.get(i, limites.BASE),
+                     "deuda": deudas[i]["deuda"] if i in deudas else "0",
+                     "ultimo_mes": deudas[i]["ultimo_mes"] if i in deudas else None} for i in cuentas]
+    manual = Decimal(tarjeta["tipo_cambio"]) if tarjeta["tipo_cambio"] else None
+    implicito = limites.tipo_cambio_implicito([p for p in filas_pagos if p["cuenta_id"] in cuentas])
+    tipo_cambio = manual or implicito
+    gasto = limites.consumo(cuentas_calc, cuotas, vigente["modo"], tipo_cambio, hoy.isoformat())
+    with db.conexion() as c:
+        ajuste = c.execute("SELECT fecha, disponible_banco, ajuste FROM ajustes_limite WHERE user_id = ? AND tarjeta_id = ? "
+                           "ORDER BY fecha DESC LIMIT 1", (user_id, tarjeta["tarjeta_id"])).fetchone()
+    valor_ajuste = Decimal(ajuste["ajuste"]) if ajuste else Decimal(0)
+    limite = Decimal(vigente["monto"])
+    return {
+        "limite": format(limite, "f"), "modo": vigente["modo"],
+        "deuda": format(gasto["deuda"], "f"), "cuotas": format(gasto["cuotas"], "f"), "consumo": format(gasto["total"], "f"),
+        "ajuste": None if ajuste is None else {"fecha": ajuste["fecha"], "monto": format(valor_ajuste, "f"),
+                                                "disponible_banco": ajuste["disponible_banco"]},
+        "disponible": format(limite - gasto["total"] - valor_ajuste, "f"),
+        "tipo_cambio": None if tipo_cambio is None else format(tipo_cambio, "f"),
+        "tipo_cambio_origen": "manual" if manual else ("pagos" if implicito else None),
+        "falta_tipo_cambio": gasto["falta_tipo_cambio"],
+    }
+
+
+@app.get("/api/limites")
+def listar_limites(hoy: date | None = None, user: dict = Depends(usuario_actual)):
+    """Tarjetas físicas con sus cuentas e historial de límites, y las cuentas de Firefly todavía sin agrupar."""
+    hoy = hoy or date.today()
+    resumenes_calculados = calcular_resumenes(user["id"])
+    with db.conexion() as c:
+        fisicas = c.execute("SELECT tarjeta_id, nombre, tipo_cambio FROM tarjetas_fisicas WHERE user_id = ? ORDER BY nombre",
+                            (user["id"],)).fetchall()
+        cuentas = c.execute("SELECT cuenta_id, tarjeta_id FROM tarjeta_cuentas WHERE user_id = ?", (user["id"],)).fetchall()
+        historial = c.execute("SELECT tarjeta_id, desde, monto, modo FROM limites WHERE user_id = ? ORDER BY desde DESC",
+                              (user["id"],)).fetchall()
+    nombres = {}
+    if user["token_enc"]:
+        try:
+            nombres = {t["id"]: t for t in lookups_usuario(user)["tarjetas"]}
+        except HTTPException:
+            pass  # sin conexión a Firefly se muestran los ids
+    salida = []
+    for f in fisicas:
+        hist = [{k: h[k] for k in ("desde", "monto", "modo")} for h in historial if h["tarjeta_id"] == f["tarjeta_id"]]
+        ids = [c["cuenta_id"] for c in cuentas if c["tarjeta_id"] == f["tarjeta_id"]]
+        vigente = limites.limite_vigente(hist, hoy.isoformat())
+        salida.append({
+            "tarjeta_id": f["tarjeta_id"], "nombre": f["nombre"],
+            "cuentas": [{"id": i, "nombre": nombres.get(i, {}).get("nombre", i), "moneda": nombres.get(i, {}).get("moneda", "")} for i in ids],
+            "limites": hist, "vigente": vigente,
+            "disponible": disponible_de(user["id"], f, ids, vigente, hoy, resumenes_calculados),
+        })
+    asignadas = {c["cuenta_id"] for c in cuentas}
+    return {"tarjetas": salida, "sin_agrupar": [t for i, t in nombres.items() if i not in asignadas]}
+
+
+@app.put("/api/limites")
+def guardar_limite(datos: LimiteIn, user: dict = Depends(usuario_csrf)):
+    """Crea o actualiza una tarjeta física (sus cuentas) y registra su límite desde una fecha."""
+    if len(set(datos.cuentas)) != len(datos.cuentas):
+        raise HTTPException(400, "Hay cuentas repetidas")
+    existentes = {t["id"]: t for t in lookups_usuario(user)["tarjetas"]}
+    for cuenta in datos.cuentas:
+        if cuenta not in existentes:
+            raise HTTPException(400, "Una de las cuentas no está en tu Firefly III")
+    with db.conexion() as c:
+        if datos.tarjeta_id is None:
+            tarjeta_id = (c.execute("SELECT COALESCE(MAX(tarjeta_id), 0) + 1 FROM tarjetas_fisicas WHERE user_id = ?",
+                                    (user["id"],)).fetchone()[0])
+            c.execute("INSERT INTO tarjetas_fisicas (user_id, tarjeta_id, nombre) VALUES (?,?,?)",
+                      (user["id"], tarjeta_id, datos.nombre.strip()))
+        else:
+            tarjeta_id = datos.tarjeta_id
+            if not c.execute("SELECT 1 FROM tarjetas_fisicas WHERE user_id = ? AND tarjeta_id = ?",
+                             (user["id"], tarjeta_id)).fetchone():
+                raise HTTPException(404, "Tarjeta no encontrada")
+            c.execute("UPDATE tarjetas_fisicas SET nombre = ? WHERE user_id = ? AND tarjeta_id = ?",
+                      (datos.nombre.strip(), user["id"], tarjeta_id))
+        for cuenta in datos.cuentas:
+            otra = c.execute(
+                "SELECT f.nombre FROM tarjeta_cuentas t JOIN tarjetas_fisicas f ON f.user_id = t.user_id AND f.tarjeta_id = t.tarjeta_id "
+                "WHERE t.user_id = ? AND t.cuenta_id = ? AND t.tarjeta_id != ?", (user["id"], cuenta, tarjeta_id)).fetchone()
+            if otra:
+                raise HTTPException(400, f"«{existentes[cuenta]['nombre']}» ya pertenece a la tarjeta «{otra['nombre']}»: quitala de allá primero")
+        c.execute("DELETE FROM tarjeta_cuentas WHERE user_id = ? AND tarjeta_id = ?", (user["id"], tarjeta_id))
+        c.executemany("INSERT INTO tarjeta_cuentas (user_id, cuenta_id, tarjeta_id) VALUES (?,?,?)",
+                      [(user["id"], cuenta, tarjeta_id) for cuenta in datos.cuentas])
+        c.execute("INSERT OR REPLACE INTO limites (user_id, tarjeta_id, desde, monto, modo) VALUES (?,?,?,?,?)",
+                  (user["id"], tarjeta_id, datos.desde.isoformat(), format(datos.monto, "f"), datos.modo))
+    return {"ok": True, "tarjeta_id": tarjeta_id}
+
+
+class CalibrarIn(BaseModel):
+    disponible_banco: Decimal = Field(max_digits=15, decimal_places=2)   # lo que marca el banco hoy
+    tipo_cambio: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=4)  # si se indica, queda guardado
+    hoy: date | None = None
+
+
+@app.put("/api/limites/{tarjeta_id}/calibrar")
+def calibrar_limite(tarjeta_id: int, datos: CalibrarIn, user: dict = Depends(usuario_csrf)):
+    """
+    Guarda como ajuste lo que el banco consume y la app no ve: (límite − disponible del banco) − consumo que la app
+    calcula. Es una foto de este día: se vuelve a calibrar cuando se quiera.
+    """
+    hoy = datos.hoy or date.today()
+    with db.conexion() as c:
+        tarjeta = c.execute("SELECT tarjeta_id, nombre, tipo_cambio FROM tarjetas_fisicas WHERE user_id = ? AND tarjeta_id = ?",
+                            (user["id"], tarjeta_id)).fetchone()
+        if not tarjeta:
+            raise HTTPException(404, "Tarjeta no encontrada")
+        if datos.tipo_cambio is not None:
+            c.execute("UPDATE tarjetas_fisicas SET tipo_cambio = ? WHERE user_id = ? AND tarjeta_id = ?",
+                      (format(datos.tipo_cambio, "f"), user["id"], tarjeta_id))
+        ids = [r["cuenta_id"] for r in c.execute("SELECT cuenta_id FROM tarjeta_cuentas WHERE user_id = ? AND tarjeta_id = ?",
+                                                 (user["id"], tarjeta_id))]
+        hist = [dict(r) for r in c.execute("SELECT desde, monto, modo FROM limites WHERE user_id = ? AND tarjeta_id = ?",
+                                           (user["id"], tarjeta_id))]
+    vigente = limites.limite_vigente(hist, hoy.isoformat())
+    if vigente is None:
+        raise HTTPException(400, "Cargá primero el límite de esta tarjeta")
+    tipo_cambio = format(datos.tipo_cambio, "f") if datos.tipo_cambio is not None else tarjeta["tipo_cambio"]
+    actual = disponible_de(user["id"], {"tarjeta_id": tarjeta_id, "tipo_cambio": tipo_cambio}, ids, vigente, hoy,
+                           calcular_resumenes(user["id"]))
+    if actual["falta_tipo_cambio"]:
+        raise HTTPException(400, "La tarjeta tiene deuda en dólares: indicá el tipo de cambio para calibrar")
+    ajuste = Decimal(vigente["monto"]) - datos.disponible_banco - Decimal(actual["consumo"])
+    with db.conexion() as c:
+        c.execute("INSERT OR REPLACE INTO ajustes_limite (user_id, tarjeta_id, fecha, disponible_banco, ajuste) VALUES (?,?,?,?,?)",
+                  (user["id"], tarjeta_id, hoy.isoformat(), format(datos.disponible_banco, "f"), format(ajuste, "f")))
+    return {"ok": True, "ajuste": format(ajuste, "f")}
+
+
+@app.delete("/api/limites/{tarjeta_id}")
+def borrar_tarjeta_fisica(tarjeta_id: int, user: dict = Depends(usuario_csrf)):
+    """Borra la tarjeta física, sus cuentas agrupadas y su historial de límites (no toca nada en Firefly)."""
+    with db.conexion() as c:
+        hecho = c.execute("DELETE FROM tarjetas_fisicas WHERE user_id = ? AND tarjeta_id = ?",
+                          (user["id"], tarjeta_id)).rowcount
+    if not hecho:
+        raise HTTPException(404, "Tarjeta no encontrada")
+    return {"ok": True}
 
 
 @app.get("/api/proximos")
