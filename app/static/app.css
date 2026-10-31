@@ -49,6 +49,7 @@ h1 { font-size: 1.35rem; margin: 0 0 1rem; }
 h2 { font-size: 1.05rem; margin: 1rem 0 .5rem; }
 small, .hint { color: var(--muted); font-weight: 400; }
 .hint { font-size: .9rem; }
+[hidden] { display: none !important; }  /* si no, un display propio (ej. label) gana al atributo hidden */
 label { display: block; margin-top: .6rem; font-weight: 600; font-size: .88rem; }
 input, select { display: block; width: 100%; margin-top: .2rem; padding: .35rem .5rem; font-size: .9rem; font: inherit;
   color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
