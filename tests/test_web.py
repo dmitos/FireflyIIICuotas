@@ -31,7 +31,9 @@ class FalsoFirefly:
 
     def lookups(self):
         return {
-            "tarjetas": [{"id": "5", "nombre": "BBVA", "moneda": "UYU", "decimales": 2}],
+            "tarjetas": [{"id": "5", "nombre": "BBVA", "moneda": "UYU", "decimales": 2},
+                         {"id": "6", "nombre": "BBVA Dólares", "moneda": "USD", "decimales": 2}],
+            "origenes": [{"id": "20", "nombre": "BROU débito", "moneda": "UYU", "decimales": 2}],
             "categorias": [{"id": "1", "nombre": "Hogar"}],
             "presupuestos": [{"id": "2", "nombre": "Mensual"}],
             "destinos": [{"id": "3", "nombre": "Tienda"}],
@@ -39,8 +41,8 @@ class FalsoFirefly:
 
     def crear_transaccion(self, tx):
         n = len(FalsoFirefly.creadas) + 1
-        desc_n = int(re.search(r"Cuota (\d+)/", tx["description"]).group(1))
-        if desc_n in FalsoFirefly.fallar_en:
+        m = re.search(r"Cuota (\d+)/", tx["description"])  # las transferencias (pagos) no tienen número de cuota
+        if m and int(m.group(1)) in FalsoFirefly.fallar_en:
             raise FireflyError("Firefly III respondió con error 500")
         FalsoFirefly.creadas.append(tx)
         return str(100 + n)
@@ -58,6 +60,11 @@ class FalsoFirefly:
             return FalsoFirefly.remotas[ff_id]
         tx = FalsoFirefly.creadas[int(ff_id) - 101]
         return {"fecha": tx["date"], "monto": tx["amount"] + "0000"}
+
+    transferencias: list[dict] = []   # lo que "hay" cargado a mano en Firefly como transferencias
+
+    def listar_transferencias(self, desde, hasta):
+        return FalsoFirefly.transferencias
 
     actualizadas: list[tuple[str, dict]] = []
     fallar_actualizar: set[str] = set()
@@ -100,6 +107,7 @@ def client(monkeypatch):
     FalsoFirefly.remotas = {}
     FalsoFirefly.fallar_lectura = set()
     FalsoFirefly.gastos = []
+    FalsoFirefly.transferencias = []
     FalsoFirefly.actualizadas = []
     FalsoFirefly.fallar_actualizar = set()
     FalsoFirefly.detalles = {}
@@ -724,3 +732,174 @@ def test_editar_valida_y_exige_resolver_diferencias(client):
     assert client.put(url, headers=h, json={"hoy": "2026-12-01", "mover": 1}).status_code == 409
     assert client.get(f"/api/compras/{batch_tv()}/firefly").status_code == 409
     assert FalsoFirefly.actualizadas == []
+
+
+def test_resumen_se_guarda_se_compara_con_las_cuotas_y_se_borra(client):
+    h = cargar_tv(client, registrar(client))  # cuotas de la tarjeta 5: 33.33 en 2026-11, 33.33 en 2026-12, 33.34 en 2027-01
+    cuerpo = {"cuenta_id": "5", "vencimiento": "2026-11-10", "total": "40.00", "minimo": "10.00"}
+    assert client.put("/api/resumenes", headers=h, json=cuerpo).json() == {"ok": True, "mes": "2026-11"}
+    (r,) = client.get("/api/resumenes").json()["resumenes"]
+    assert (r["cuenta_nombre"], r["moneda"], r["total"], r["minimo"]) == ("BBVA", "UYU", "40.00", "10.00")
+    assert (r["cuotas"], r["diferencia"]) == ("33.33", "6.67")  # 6.67 de cargos que no están en las cuotas
+
+    # mismo mes: reemplaza, no duplica; el mínimo es opcional
+    client.put("/api/resumenes", headers=h, json=cuerpo | {"total": "33.33", "minimo": None})
+    (r,) = client.get("/api/resumenes").json()["resumenes"]
+    assert (r["total"], r["minimo"], r["diferencia"]) == ("33.33", None, "0.00")
+
+    assert client.delete("/api/resumenes/5/2026-11", headers=h).json() == {"ok": True}
+    assert client.get("/api/resumenes").json()["resumenes"] == []
+    assert client.delete("/api/resumenes/5/2026-11", headers=h).status_code == 404
+
+
+def test_resumen_valida_los_datos_y_requiere_sesion(client):
+    h = cargar_tv(client, registrar(client))
+    ok = {"cuenta_id": "5", "vencimiento": "2026-11-10", "total": "40.00"}
+    assert client.put("/api/resumenes", headers=h, json=ok | {"total": "0"}).status_code == 422
+    assert client.put("/api/resumenes", headers=h, json=ok | {"minimo": "50"}).status_code == 422  # mínimo > total
+    assert client.put("/api/resumenes", headers=h, json=ok | {"minimo": "-1"}).status_code == 422
+    assert client.put("/api/resumenes", headers=h, json=ok | {"cuenta_id": "99"}).status_code == 400  # tarjeta desconocida
+    assert client.put("/api/resumenes", json=ok).status_code in (401, 403)  # sin CSRF
+    assert client.get("/resumenes").status_code == 200
+    client.post("/api/logout", headers=h)
+    assert client.get("/api/resumenes").status_code == 401
+
+
+UUID_PAGO = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+
+def pago(**extra):
+    return {"pago_id": UUID_PAGO, "cuenta_id": "5", "mes": "2026-11", "fecha": "2026-11-09", "monto": "30.00",
+            "origen_id": "20"} | extra
+
+
+def cargar_resumen(client, h, cuenta="5", total="40.00", minimo="10.00", venc="2026-11-10"):
+    r = client.put("/api/resumenes", headers=h, json={"cuenta_id": cuenta, "vencimiento": venc, "total": total, "minimo": minimo})
+    assert r.status_code == 200, r.text
+
+
+def test_pago_crea_la_transferencia_y_baja_el_saldo(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h)
+    assert client.post("/api/pagos", headers=h, json=pago()).json() == {"ok": True, "ya_registrado": False}
+    tx = FalsoFirefly.creadas[-1]
+    assert (tx["type"], tx["source_id"], tx["destination_id"], tx["amount"], tx["date"]) == ("transfer", "20", "5", "30.00", "2026-11-09")
+    assert "foreign_amount" not in tx
+    (r,) = client.get("/api/resumenes").json()["resumenes"]
+    assert (r["pagado"], r["saldo"]) == ("30.00", "10.00")
+    assert [(p["monto"], p["origen_nombre"]) for p in r["pagos"]] == [("30.00", "BROU débito")]
+
+
+def test_pago_reintentado_no_duplica_la_transferencia(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h)
+    client.post("/api/pagos", headers=h, json=pago())
+    antes = len(FalsoFirefly.creadas)
+    assert client.post("/api/pagos", headers=h, json=pago()).json()["ya_registrado"] is True
+    assert len(FalsoFirefly.creadas) == antes
+
+
+def test_pago_de_tarjeta_en_dolares_desde_cuenta_en_pesos_usa_monto_extranjero(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, cuenta="6", total="100.00")
+    base = pago(cuenta_id="6", monto="50.00")
+    r = client.post("/api/pagos", headers=h, json=base)
+    assert r.status_code == 400 and "debitó" in r.json()["detail"]  # falta el equivalente en pesos
+    assert client.post("/api/pagos", headers=h, json=base | {"monto_origen": "2100.50"}).status_code == 200
+    tx = FalsoFirefly.creadas[-1]
+    assert (tx["amount"], tx["foreign_amount"], tx["foreign_currency_code"]) == ("2100.50", "50.00", "USD")
+
+
+def test_pago_exige_resumen_y_cuentas_validas(client):
+    h = cargar_tv(client, registrar(client))
+    assert client.post("/api/pagos", headers=h, json=pago()).status_code == 400  # sin resumen cargado
+    cargar_resumen(client, h)
+    assert client.post("/api/pagos", headers=h, json=pago(origen_id="99")).status_code == 400
+    assert client.post("/api/pagos", headers=h, json=pago(cuenta_id="99")).status_code == 400
+    assert client.post("/api/pagos", headers=h, json=pago(monto="0")).status_code == 422
+    assert client.post("/api/pagos", headers=h, json=pago(pago_id="no-es-uuid")).status_code == 422
+    assert client.post("/api/pagos", json=pago()).status_code in (401, 403)
+    assert not any(t["type"] == "transfer" for t in FalsoFirefly.creadas)
+
+
+def test_anular_pago_borra_la_transferencia_y_el_resumen_con_pagos_no_se_borra(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h)
+    client.post("/api/pagos", headers=h, json=pago())
+    ff_id = str(100 + len(FalsoFirefly.creadas))
+    assert client.delete("/api/resumenes/5/2026-11", headers=h).status_code == 409
+    assert client.delete(f"/api/pagos/{UUID_PAGO}", headers=h).json() == {"ok": True, "firefly_borrado": True}
+    assert FalsoFirefly.borradas[-1] == ff_id
+    assert client.get("/api/resumenes").json()["resumenes"][0]["pagos"] == []
+    assert client.delete(f"/api/pagos/{UUID_PAGO}", headers=h).status_code == 404
+    assert client.delete("/api/resumenes/5/2026-11", headers=h).status_code == 200
+
+
+def transferencia(id_, fecha, monto, destino="5", moneda="UYU", **extra):
+    return {"id": id_, "fecha": fecha, "monto": monto, "moneda": moneda, "monto_extranjero": None,
+            "moneda_extranjera": None, "origen_id": "20", "origen_nombre": "BROU débito", "destino_id": destino,
+            "descripcion": "Pago tarjeta"} | extra
+
+
+def test_importar_pagos_propone_el_resumen_y_no_toca_firefly(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, venc="2026-10-10")
+    cargar_resumen(client, h, venc="2026-11-10")
+    FalsoFirefly.transferencias = [
+        transferencia("T1", "2026-11-08", "30.000000000000"),
+        transferencia("T2", "2026-10-09", "12.50", destino="999"),   # no es una tarjeta: se ignora
+        transferencia("T3", "2026-11-09", "2100.50", destino="6", moneda="UYU",
+                      monto_extranjero="50.00", moneda_extranjera="USD"),
+        transferencia("T4", "2026-11-09", "10.00", destino="6", moneda="UYU"),   # no dice cuántos dólares entraron
+    ]
+    antes = len(FalsoFirefly.creadas)
+    pagos = client.get("/api/pagos/importables?desde=2026-09-01").json()["pagos"]
+    assert [(p["firefly_id"], p["monto"], p["monto_origen"], p["mes_sugerido"]) for p in pagos] == [
+        ("T1", "30.00", None, "2026-11"), ("T3", "50.00", "2100.50", None), ("T4", None, None, None)]
+    assert len(FalsoFirefly.creadas) == antes  # buscar no escribe nada en Firefly
+
+
+def test_importar_pagos_elegidos_los_asocia_y_no_los_repite(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, venc="2026-11-10")
+    FalsoFirefly.transferencias = [transferencia("T1", "2026-11-08", "30.00"), transferencia("T9", "2026-11-09", "5.00")]
+    cuerpo = {"desde": "2026-09-01", "elegidos": [{"firefly_id": "T1", "mes": "2026-11"}, {"firefly_id": "T9", "mes": "2026-12"},
+                                                  {"firefly_id": "NO", "mes": "2026-11"}]}
+    r = client.post("/api/pagos/importar", headers=h, json=cuerpo).json()
+    assert r["importados"] == 1 and len(r["omitidos"]) == 2  # T9: resumen que no existe; NO: no está en Firefly
+    (resumen,) = client.get("/api/resumenes").json()["resumenes"]
+    assert (resumen["pagado"], resumen["saldo"]) == ("30.00", "10.00")
+    # ya importado: no vuelve a aparecer ni se duplica
+    assert [p["firefly_id"] for p in client.get("/api/pagos/importables?desde=2026-09-01").json()["pagos"]] == ["T9"]
+    assert client.post("/api/pagos/importar", headers=h, json=cuerpo).json()["importados"] == 0
+    assert client.get("/api/resumenes").json()["resumenes"][0]["pagado"] == "30.00"
+    # anular un pago importado también lo borra de Firefly: se avisa en la interfaz (ver «Anular»)
+    assert client.post("/api/pagos/importar", json=cuerpo).status_code in (401, 403)
+
+
+def test_quitar_un_pago_importado_no_borra_la_transferencia_de_firefly(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, venc="2026-11-10")
+    FalsoFirefly.transferencias = [transferencia("T1", "2026-11-08", "30.00")]
+    client.post("/api/pagos/importar", headers=h, json={"desde": "2026-09-01", "elegidos": [{"firefly_id": "T1", "mes": "2026-11"}]})
+    (pago_,) = client.get("/api/resumenes").json()["resumenes"][0]["pagos"]
+    assert pago_["importado"] is True
+    borradas = len(FalsoFirefly.borradas)
+    assert client.delete(f"/api/pagos/{pago_['pago_id']}", headers=h).json() == {"ok": True, "firefly_borrado": False}
+    assert len(FalsoFirefly.borradas) == borradas  # la transferencia que cargaste a mano sigue en Firefly
+    assert client.get("/api/resumenes").json()["resumenes"][0]["pagado"] == "0"
+    assert [p["firefly_id"] for p in client.get("/api/pagos/importables?desde=2026-09-01").json()["pagos"]] == ["T1"]
+
+
+def test_varios_pagos_del_mismo_resumen_se_suman_y_el_estado_se_ajusta(client):
+    h = cargar_tv(client, registrar(client))
+    cargar_resumen(client, h, total="100.00", minimo="40.00")
+    pagar = lambda n, monto: client.post("/api/pagos", headers=h, json=pago(pago_id=f"7c9e6679-7425-40de-944b-e07fc1f90a0{n}", monto=monto))
+    assert pagar(1, "30.00").status_code == 200
+    (r,) = client.get("/api/resumenes").json()["resumenes"]
+    assert (r["pagado"], r["saldo"], len(r["pagos"])) == ("30.00", "70.00", 1)  # todavía no llega al mínimo
+    assert pagar(2, "25.50").status_code == 200
+    FalsoFirefly.transferencias = [transferencia("T7", "2026-11-09", "44.50")]  # un tercero, ya cargado a mano en Firefly
+    client.post("/api/pagos/importar", headers=h, json={"desde": "2026-09-01", "elegidos": [{"firefly_id": "T7", "mes": "2026-11"}]})
+    (r,) = client.get("/api/resumenes").json()["resumenes"]
+    assert (r["pagado"], r["saldo"], len(r["pagos"])) == ("100.00", "0.00", 3)  # creados e importados suman juntos

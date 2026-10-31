@@ -32,6 +32,32 @@ CREATE TABLE IF NOT EXISTS topes (
     monto   TEXT NOT NULL,
     PRIMARY KEY (user_id, moneda)
 );
+CREATE TABLE IF NOT EXISTS resumenes (
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    cuenta_id     TEXT NOT NULL,
+    mes           TEXT NOT NULL,   -- AAAA-MM del vencimiento: es el mes en que caen las cuotas de ese resumen
+    cuenta_nombre TEXT NOT NULL,
+    moneda        TEXT NOT NULL,
+    vencimiento   TEXT NOT NULL,
+    total         TEXT NOT NULL,   -- total a pagar según el estado de cuenta del banco
+    minimo        TEXT,            -- pago mínimo, si se conoce
+    created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, cuenta_id, mes)
+);
+CREATE TABLE IF NOT EXISTS pagos (
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    pago_id       TEXT NOT NULL,   -- lo genera el navegador: reintentar no crea otra transferencia
+    cuenta_id     TEXT NOT NULL,
+    mes           TEXT NOT NULL,   -- resumen al que corresponde (AAAA-MM del vencimiento)
+    fecha         TEXT NOT NULL,
+    monto         TEXT NOT NULL,   -- en la moneda de la tarjeta
+    origen_id     TEXT NOT NULL,
+    origen_nombre TEXT NOT NULL,
+    monto_origen  TEXT,            -- lo debitado de la cuenta de origen, si es de otra moneda
+    firefly_id    TEXT NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, pago_id)
+);
 CREATE TABLE IF NOT EXISTS batches (
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     batch_id    TEXT NOT NULL,
@@ -66,6 +92,7 @@ MIGRACIONES = [
     ("batches", "estado", "TEXT"),      # NULL = coincide con Firefly; 'borrada' | 'modificada'
     ("batches", "ff_fecha", "TEXT"),    # fecha que tiene Firefly cuando la cuota está modificada
     ("batches", "ff_monto", "TEXT"),
+    ("pagos", "importado", "INTEGER NOT NULL DEFAULT 0"),  # 1 = la transferencia ya estaba en Firefly: anular no la borra
     ("compras", "importada", "INTEGER NOT NULL DEFAULT 0"),  # 1 = cargada a mano en Firefly e importada    # monto que tiene Firefly cuando la cuota está modificada
 ]
 

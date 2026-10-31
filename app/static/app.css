@@ -86,6 +86,7 @@ dt { color: var(--muted); } dd { margin: 0; font-weight: 600; word-break: break-
 .usuarios { list-style: none; padding: 0; margin: 0 0 .5rem; }
 .usuarios li { padding: .35rem 0; border-bottom: 1px solid var(--border); display: flex; gap: .75rem; align-items: center; }
 .stack.ancho { max-width: 860px; }
+.stack.completo { max-width: none; margin-top: .75rem; }
 label.inline { display: flex; align-items: center; gap: .5rem; font-weight: 400; }
 label.inline input { width: auto; margin: 0; }
 details { margin-top: .5rem; }
@@ -247,3 +248,31 @@ a.btn-info:hover { background: var(--info-hover); border-color: var(--info-hover
 .hist-filtros { padding-bottom: .25rem; }
 .hist-filtros .barra input[type=search] { flex: 1; min-width: 12rem; margin: 0; }
 .hist-filtros .barra select { width: auto; margin: 0; }
+
+/* Resúmenes de tarjeta: una fila por resumen; los pagos se despliegan aparte */
+.filtros { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem 1.25rem; margin-bottom: .25rem; }
+.filtros label { margin: 0; }
+.filtros select { width: auto; min-width: 12rem; }
+#tabla-resumenes tr.nuevo-mes td { border-top: 2px solid var(--border); }
+#tabla-resumenes td, #tabla-resumenes th { padding: .45rem .55rem; }
+td.celda-acciones { white-space: nowrap; text-align: right; }
+.btn-pagar { padding: .25rem .85rem; font-size: .82rem; font-weight: 600; margin-right: .35rem; color: #fff;
+  background: var(--info); border-color: var(--info); }
+.btn-pagar:hover { background: var(--info-hover); border-color: var(--info-hover); }
+button.icono { display: inline-flex; align-items: center; justify-content: center; width: 1.9rem; height: 1.9rem; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; vertical-align: middle; }
+button.icono:hover { background: var(--bg); color: var(--text); }
+button.icono.peligro:hover { background: var(--err-bg); color: var(--err); }
+button.icono svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+button.desplegar { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.pill { display: inline-block; padding: .05rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 600; background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
+.pill.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+tr.pagos-detalle td { background: var(--bg); padding: .35rem .55rem .5rem 2rem; border-bottom: 1px solid var(--border); white-space: normal; }
+tr.pagos-detalle ul { list-style: none; margin: 0; padding: 0 0 0 .75rem; border-left: 3px solid var(--border); display: grid; gap: .2rem; font-size: .85rem; color: var(--muted); }
+tr.pagos-detalle li { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; }
+tr.pagos-detalle button.link { font-size: .8rem; }
+
+/* Resúmenes de tarjeta: tablas anchas que no cortan las acciones ni el selector de resumen */
+#tabla-importar select { min-width: 17rem; width: auto; margin: 0; }
+#tabla-importar td, #tabla-resumenes td { vertical-align: middle; }

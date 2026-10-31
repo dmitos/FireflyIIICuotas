@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Resúmenes de tarjeta · Firefly Cuotas{% endblock %}
+{% block content %}
+{% if not vinculado %}
+<section class="card">
+  <p class="msg warn">Todavía no vinculaste tu Firefly III. <a href="/ajustes">Andá a Ajustes</a> y cargá la URL y el token.</p>
+</section>
+{% else %}
+<div class="stack ancho">
+  <section class="card panel">
+    <header class="panel-cab"><h1>Resúmenes de tarjeta</h1></header>
+    <div class="panel-cuerpo">
+      <p class="hint">Cargá el total y el pago mínimo del estado de cuenta de cada mes. La app los compara con las cuotas que calculó: la diferencia son comisiones, intereses u otros cargos. No se escribe nada en Firefly III.</p>
+      <p id="estado-datos" class="hint">Cargando datos de Firefly III…</p>
+      <form id="form-resumen" autocomplete="off">
+        <div class="row2">
+          <label>Tarjeta <select id="r-tarjeta" required></select></label>
+          <label>Vencimiento <input id="r-vencimiento" type="date" required></label>
+        </div>
+        <div class="row2">
+          <label>Total a pagar <span id="r-moneda" class="badge"></span>
+            <input id="r-total" type="number" min="0" step="any" inputmode="decimal" required placeholder="--"></label>
+          <label>Pago mínimo <small>(opcional)</small>
+            <input id="r-minimo" type="number" min="0" step="any" inputmode="decimal" placeholder="--"></label>
+        </div>
+        <p id="r-comparacion" class="hint" hidden></p>
+        <button id="r-guardar" class="primary" type="submit">Guardar resumen</button>
+        <button id="r-cancelar" type="button" hidden>Cancelar edición</button>
+      </form>
+      <p id="msg-resumen" class="msg" hidden></p>
+    </div>
+  </section>
+</div>
+
+<div class="stack completo">
+  <section class="card panel">
+    <header class="panel-cab"><h2>Resúmenes cargados</h2></header>
+    <div class="panel-cuerpo">
+      <div id="filtros-resumenes" class="filtros" hidden>
+        <label>Período
+          <select id="f-periodo">
+            <option value="2">Últimos 2 meses</option>
+            <option value="6">Últimos 6 meses</option>
+            <option value="12">Últimos 12 meses</option>
+            <option value="todos">Todos</option>
+            <optgroup id="f-meses" label="Un mes"></optgroup>
+          </select></label>
+        <label>Tarjeta <select id="f-tarjeta"></select></label>
+        <label class="inline"><input id="f-saldo" type="checkbox"> Solo con saldo pendiente</label>
+      </div>
+      <p id="vacio-resumenes" class="hint" hidden>Todavía no cargaste ningún resumen.</p>
+      <p id="cuenta-resumenes" class="hint" hidden></p>
+      <div class="tabla-wrap"><table id="tabla-resumenes" hidden></table></div>
+      <p class="hint">«Cuotas» es lo que la app tiene de cuotas con vencimiento ese mes (con lo que Firefly III tiene, si difiere). Si el total del banco es mayor, la diferencia son cargos que no están en las cuotas. «Saldo» es el total menos lo pagado.</p>
+    </div>
+  </section>
+
+  <section class="card panel">
+    <header class="panel-cab"><h2>Importar pagos ya anotados en Firefly III</h2></header>
+    <div class="panel-cuerpo">
+      <p class="hint">Antes de usar «Pagar», traé los pagos que ya cargaste a mano en Firefly III: se buscan las transferencias hacia tus tarjetas y se propone a qué resumen corresponde cada una. Nada se asocia sin que lo confirmes, y no se crea nada en Firefly III.</p>
+      <div class="fila-cierre">
+        <label>Buscar desde <input id="i-desde" type="date"></label>
+        <button id="i-buscar" type="button">Buscar pagos</button>
+      </div>
+      <p id="msg-importar" class="msg" hidden></p>
+      <div class="tabla-wrap"><table id="tabla-importar" hidden></table></div>
+      <button id="i-importar" class="primary" type="button" hidden>Importar los seleccionados</button>
+    </div>
+  </section>
+</div>
+<dialog id="dlg-pago">
+  <h2>Pagar resumen</h2>
+  <p id="p-info" class="hint"></p>
+  <form id="form-pago" autocomplete="off">
+    <div class="row2">
+      <label>Monto pagado <span id="p-moneda" class="badge"></span>
+        <input id="p-monto" type="number" min="0" step="any" inputmode="decimal" required></label>
+      <label>Fecha del pago <input id="p-fecha" type="date" required></label>
+    </div>
+    <p class="hint">Atajos: <button id="p-saldo" type="button" class="link">saldo pendiente</button> ·
+      <button id="p-minimo" type="button" class="link">pago mínimo</button></p>
+    <label>Se paga desde <select id="p-origen" required></select></label>
+    <label id="p-fila-origen" hidden><span id="p-texto-origen"></span>
+      <input id="p-monto-origen" type="number" min="0" step="any" inputmode="decimal"></label>
+    <p class="hint">Se crea en Firefly III una transferencia de esa cuenta a la tarjeta. Los intereses y comisiones no se cargan allá: quedan solo en esta app.</p>
+    <p id="msg-pago" class="msg" hidden></p>
+    <div class="acciones">
+      <button id="p-cancelar" type="button">Cancelar</button>
+      <button id="p-confirmar" class="primary" type="submit">Registrar pago</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if vinculado %}<script src="/static/resumenes.js"></script>{% endif %}{% endblock %}

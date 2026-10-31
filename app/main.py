@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import config, cuotas, db, importar, proyeccion, security, sincronizar
+from . import config, cuotas, db, importar, pagos, proyeccion, security, sincronizar
 from .firefly import Firefly, FireflyError, normalizar_url
 
 BASE = Path(__file__).parent
@@ -302,6 +302,11 @@ def pagina_simulador(request: Request, user: dict = Depends(usuario_actual)):
 @app.get("/proyeccion")
 def pagina_proyeccion(request: Request, user: dict = Depends(usuario_actual)):
     return render(request, "proyeccion.html", user)
+
+
+@app.get("/resumenes")
+def pagina_resumenes(request: Request, user: dict = Depends(usuario_actual)):
+    return render(request, "resumenes.html", user, vinculado=bool(user["token_enc"]))
 
 
 @app.get("/ajustes")
@@ -744,6 +749,266 @@ def api_liberacion(desde: date | None = None, user: dict = Depends(usuario_actua
             (user["id"], desde.isoformat()),
         ).fetchall()
     return proyeccion.liberacion([dict(f) for f in filas], desde, topes_usuario(user["id"]))
+
+
+# ── API: resumen mensual de cada tarjeta ──────────────────────────
+
+class ResumenIn(BaseModel):
+    cuenta_id: str = Field(min_length=1, max_length=40)
+    vencimiento: date
+    total: Decimal = Field(gt=0, max_digits=15, decimal_places=8)
+    minimo: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=8)
+
+    @model_validator(mode="after")
+    def _minimo_no_supera_total(self):
+        if self.minimo is not None and self.minimo > self.total:
+            raise ValueError("El pago mínimo no puede ser mayor al total")
+        return self
+
+
+@app.get("/api/resumenes")
+def listar_resumenes(user: dict = Depends(usuario_actual)):
+    """Resúmenes cargados, cada uno con lo que la app calcula de cuotas para ese mes y la diferencia con el total."""
+    with db.conexion() as c:
+        resumenes = c.execute(
+            "SELECT cuenta_id, mes, cuenta_nombre, moneda, vencimiento, total, minimo FROM resumenes "
+            "WHERE user_id = ? ORDER BY vencimiento DESC, cuenta_nombre",
+            (user["id"],),
+        ).fetchall()
+        cuotas = c.execute(
+            "SELECT k.cuenta_id, COALESCE(b.ff_fecha, b.fecha) AS fecha, COALESCE(b.ff_monto, b.monto) AS monto "
+            "FROM batches b JOIN compras k ON k.user_id = b.user_id AND k.batch_id = b.batch_id "
+            "WHERE b.user_id = ? AND b.estado IS NOT 'borrada' AND b.fecha IS NOT NULL",
+            (user["id"],),
+        ).fetchall()
+        pagos = c.execute(
+            "SELECT pago_id, cuenta_id, mes, fecha, monto, origen_nombre, monto_origen, importado FROM pagos "
+            "WHERE user_id = ? ORDER BY fecha, created_at",
+            (user["id"],),
+        ).fetchall()
+    pagos_de: dict[tuple[str, str], list[dict]] = {}
+    for p in pagos:
+        pagos_de.setdefault((p["cuenta_id"], p["mes"]), []).append(
+            {**{k: p[k] for k in ("pago_id", "fecha", "monto", "origen_nombre", "monto_origen")},
+             "importado": bool(p["importado"])})
+    calculado: dict[tuple[str, str], Decimal] = {}
+    for q in cuotas:
+        k = (q["cuenta_id"], q["fecha"][:7])
+        calculado[k] = calculado.get(k, Decimal(0)) + Decimal(q["monto"])
+    salida = []
+    for r in resumenes:
+        cuotas_mes = calculado.get((r["cuenta_id"], r["mes"]), Decimal(0))
+        hechos = pagos_de.get((r["cuenta_id"], r["mes"]), [])
+        pagado = sum((Decimal(p["monto"]) for p in hechos), Decimal(0))
+        salida.append({
+            **dict(r), "cuotas": format(cuotas_mes, "f"),
+            "diferencia": format(Decimal(r["total"]) - cuotas_mes, "f"),
+            "pagado": format(pagado, "f"), "saldo": format(Decimal(r["total"]) - pagado, "f"), "pagos": hechos,
+        })
+    return {"resumenes": salida}
+
+
+@app.put("/api/resumenes")
+def guardar_resumen(datos: ResumenIn, user: dict = Depends(usuario_csrf)):
+    """Crea o reemplaza el resumen de una tarjeta para el mes de su vencimiento."""
+    tarjeta = _en(lookups_usuario(user)["tarjetas"], datos.cuenta_id, "La tarjeta")
+    mes = datos.vencimiento.strftime("%Y-%m")
+    with db.conexion() as c:
+        c.execute(
+            """INSERT INTO resumenes (user_id, cuenta_id, mes, cuenta_nombre, moneda, vencimiento, total, minimo)
+               VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(user_id, cuenta_id, mes) DO UPDATE SET cuenta_nombre = excluded.cuenta_nombre,
+               moneda = excluded.moneda, vencimiento = excluded.vencimiento, total = excluded.total,
+               minimo = excluded.minimo""",
+            (user["id"], tarjeta["id"], mes, tarjeta["nombre"], tarjeta["moneda"], datos.vencimiento.isoformat(),
+             format(datos.total, "f"), None if datos.minimo is None else format(datos.minimo, "f")),
+        )
+    return {"ok": True, "mes": mes}
+
+
+@app.delete("/api/resumenes/{cuenta_id}/{mes}")
+def borrar_resumen(cuenta_id: str, mes: str, user: dict = Depends(usuario_csrf)):
+    with db.conexion() as c:
+        if c.execute("SELECT 1 FROM pagos WHERE user_id = ? AND cuenta_id = ? AND mes = ?",
+                     (user["id"], cuenta_id, mes)).fetchone():
+            raise HTTPException(409, "Este resumen tiene pagos registrados: anulalos antes de borrarlo")
+        hecho = c.execute("DELETE FROM resumenes WHERE user_id = ? AND cuenta_id = ? AND mes = ?",
+                          (user["id"], cuenta_id, mes)).rowcount
+    if not hecho:
+        raise HTTPException(404, "Resumen no encontrado")
+    return {"ok": True}
+
+
+class PagoIn(BaseModel):
+    pago_id: str   # uuid generado al abrir el diálogo: reintentar el mismo pago no crea otra transferencia
+    cuenta_id: str = Field(min_length=1, max_length=40)
+    mes: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    fecha: date
+    monto: Decimal = Field(gt=0, max_digits=15, decimal_places=8)   # en la moneda de la tarjeta
+    origen_id: str = Field(min_length=1, max_length=40)
+    monto_origen: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=8)  # si la cuenta es de otra moneda
+
+    @field_validator("pago_id")
+    @classmethod
+    def _uuid(cls, v):
+        return str(uuid.UUID(v))
+
+
+@app.post("/api/pagos")
+def registrar_pago(datos: PagoIn, user: dict = Depends(usuario_csrf)):
+    """Registra el pago de un resumen: una transferencia en Firefly de la cuenta de origen a la tarjeta."""
+    with db.conexion() as c:
+        if c.execute("SELECT 1 FROM pagos WHERE user_id = ? AND pago_id = ?", (user["id"], datos.pago_id)).fetchone():
+            return {"ok": True, "ya_registrado": True}
+        if not c.execute("SELECT 1 FROM resumenes WHERE user_id = ? AND cuenta_id = ? AND mes = ?",
+                         (user["id"], datos.cuenta_id, datos.mes)).fetchone():
+            raise HTTPException(400, "Cargá primero el resumen de ese mes")
+    listas = lookups_usuario(user)
+    tarjeta = _en(listas["tarjetas"], datos.cuenta_id, "La tarjeta")
+    origen = _en(listas.get("origenes", []), datos.origen_id, "La cuenta de origen")
+    if not origen:
+        raise HTTPException(400, "Falta elegir la cuenta de origen")
+    if datos.monto.as_tuple().exponent < -tarjeta["decimales"]:
+        raise HTTPException(400, f"La moneda de la tarjeta admite como máximo {tarjeta['decimales']} decimales")
+
+    tx = {
+        "type": "transfer",
+        "date": datos.fecha.isoformat(),
+        "description": f"Pago tarjeta {tarjeta['nombre']} {datos.mes}",
+        "source_id": origen["id"],
+        "destination_id": tarjeta["id"],
+    }
+    if origen["moneda"] == tarjeta["moneda"]:
+        monto_origen = None
+        tx["amount"] = format(datos.monto, "f")
+    else:
+        # otra moneda: «amount» es lo que sale de la cuenta de origen y «foreign_amount» lo que entra a la tarjeta
+        if datos.monto_origen is None:
+            raise HTTPException(400, f"Indicá cuánto se debitó de {origen['nombre']} ({origen['moneda']})")
+        if datos.monto_origen.as_tuple().exponent < -origen["decimales"]:
+            raise HTTPException(400, f"La moneda de la cuenta de origen admite como máximo {origen['decimales']} decimales")
+        monto_origen = datos.monto_origen
+        tx |= {"amount": format(monto_origen, "f"), "foreign_amount": format(datos.monto, "f"),
+               "foreign_currency_code": tarjeta["moneda"]}
+
+    ff = cliente_firefly(user)
+    try:
+        ff_id = ff.crear_transaccion(tx)
+    except FireflyError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        ff.close()
+    with db.conexion() as c:
+        c.execute(
+            """INSERT INTO pagos (user_id, pago_id, cuenta_id, mes, fecha, monto, origen_id, origen_nombre,
+                                  monto_origen, firefly_id) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (user["id"], datos.pago_id, tarjeta["id"], datos.mes, datos.fecha.isoformat(), format(datos.monto, "f"),
+             origen["id"], origen["nombre"], None if monto_origen is None else format(monto_origen, "f"), ff_id),
+        )
+    return {"ok": True, "ya_registrado": False}
+
+
+@app.delete("/api/pagos/{pago_id}")
+def anular_pago(pago_id: str, user: dict = Depends(usuario_csrf)):
+    """
+    Anula un pago. Si lo creó la app, borra también la transferencia en Firefly. Si se importó (la cargaste vos
+    a mano en Firefly), solo se quita de la app y la transferencia queda intacta.
+    """
+    try:
+        pago_id = str(uuid.UUID(pago_id))
+    except ValueError:
+        raise HTTPException(404, "Pago no encontrado")
+    with db.conexion() as c:
+        fila = c.execute("SELECT firefly_id, importado FROM pagos WHERE user_id = ? AND pago_id = ?",
+                         (user["id"], pago_id)).fetchone()
+    if not fila:
+        raise HTTPException(404, "Pago no encontrado")
+    if not fila["importado"]:
+        ff = cliente_firefly(user)
+        try:
+            ff.borrar_transaccion(fila["firefly_id"])
+        except FireflyError as e:
+            raise HTTPException(502, str(e))
+        finally:
+            ff.close()
+    with db.conexion() as c:
+        c.execute("DELETE FROM pagos WHERE user_id = ? AND pago_id = ?", (user["id"], pago_id))
+    return {"ok": True, "firefly_borrado": not fila["importado"]}
+
+
+def pagos_importables(user: dict, desde: date) -> list[dict]:
+    """Transferencias de Firefly hacia tus tarjetas que la app todavía no tiene como pago, con el resumen sugerido."""
+    tarjetas = {t["id"]: t for t in lookups_usuario(user)["tarjetas"]}
+    ff = cliente_firefly(user)
+    try:
+        transferencias = ff.listar_transferencias(desde.isoformat(), date.today().isoformat())
+    except FireflyError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        ff.close()
+    with db.conexion() as c:
+        conocidos = {r["firefly_id"] for r in c.execute("SELECT firefly_id FROM pagos WHERE user_id = ?", (user["id"],))}
+        resumenes = c.execute("SELECT cuenta_id, mes, vencimiento FROM resumenes WHERE user_id = ?", (user["id"],)).fetchall()
+    por_tarjeta: dict[str, list[dict]] = {}
+    for r in resumenes:
+        por_tarjeta.setdefault(r["cuenta_id"], []).append({"mes": r["mes"], "vencimiento": r["vencimiento"]})
+
+    salida = []
+    for tr in sorted(transferencias, key=lambda t: (t["fecha"], t["id"])):
+        tarjeta = tarjetas.get(tr["destino_id"])
+        if not tarjeta or tr["id"] in conocidos:
+            continue
+        montos = pagos.montos_del_pago(tr, tarjeta)
+        disponibles = sorted(por_tarjeta.get(tarjeta["id"], []), key=lambda r: r["vencimiento"])
+        salida.append({
+            "firefly_id": tr["id"], "fecha": tr["fecha"], "cuenta_id": tarjeta["id"], "tarjeta": tarjeta["nombre"],
+            "moneda": tarjeta["moneda"], "origen_nombre": tr["origen_nombre"], "descripcion": tr["descripcion"],
+            "monto": None if montos is None else format(montos[0], "f"),  # None: la transferencia no dice cuánto entró
+            "monto_origen": None if montos is None or montos[1] is None else format(montos[1], "f"),
+            "mes_sugerido": pagos.sugerir_mes(tr["fecha"], disponibles), "resumenes": disponibles,
+            "origen_id": tr["origen_id"],
+        })
+    return salida
+
+
+@app.get("/api/pagos/importables")
+def api_pagos_importables(desde: date, user: dict = Depends(usuario_actual)):
+    return {"pagos": pagos_importables(user, desde)}
+
+
+class ElegidoIn(BaseModel):
+    firefly_id: str = Field(min_length=1, max_length=40)
+    mes: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+class ImportarPagosIn(BaseModel):
+    desde: date
+    elegidos: list[ElegidoIn] = Field(min_length=1, max_length=500)
+
+
+@app.post("/api/pagos/importar")
+def importar_pagos(datos: ImportarPagosIn, user: dict = Depends(usuario_csrf)):
+    """Guarda como pagos de un resumen las transferencias elegidas. Los montos se releen de Firefly, no del navegador."""
+    candidatos = {p["firefly_id"]: p for p in pagos_importables(user, datos.desde)}
+    importados, omitidos = 0, []
+    with db.conexion() as c:
+        for e in datos.elegidos:
+            p = candidatos.get(e.firefly_id)
+            if p is None:
+                omitidos.append({"firefly_id": e.firefly_id, "motivo": "ya no está en Firefly III o ya estaba cargado"})
+            elif p["monto"] is None:
+                omitidos.append({"firefly_id": e.firefly_id, "motivo": "la transferencia no indica cuánto entró a la tarjeta"})
+            elif not any(r["mes"] == e.mes for r in p["resumenes"]):
+                omitidos.append({"firefly_id": e.firefly_id, "motivo": "ese resumen no está cargado"})
+            else:
+                c.execute(
+                    """INSERT INTO pagos (user_id, pago_id, cuenta_id, mes, fecha, monto, origen_id, origen_nombre,
+                                          monto_origen, firefly_id, importado) VALUES (?,?,?,?,?,?,?,?,?,?,1)""",
+                    (user["id"], str(uuid.uuid4()), p["cuenta_id"], e.mes, p["fecha"], p["monto"], p["origen_id"],
+                     p["origen_nombre"], p["monto_origen"], p["firefly_id"]),
+                )
+                importados += 1
+    return {"importados": importados, "omitidos": omitidos}
 
 
 @app.get("/api/proximos")

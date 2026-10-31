@@ -71,17 +71,16 @@ class Firefly:
         return self._req("GET", "/about").get("data", {})
 
     def lookups(self) -> dict:
-        tarjetas = [
-            {
-                "id": c["id"],
-                "nombre": c["attributes"]["name"],
-                "moneda": c["attributes"]["currency_code"],
-                "decimales": int(c["attributes"].get("currency_decimal_places", 2)),
-            }
-            for c in self._paginado("/accounts", type="asset")
-            if c["attributes"].get("account_role") == "ccAsset"
-            and c["attributes"].get("active", True)
-        ]
+        activas = [c for c in self._paginado("/accounts", type="asset") if c["attributes"].get("active", True)]
+        cuenta = lambda c: {  # noqa: E731
+            "id": c["id"],
+            "nombre": c["attributes"]["name"],
+            "moneda": c["attributes"]["currency_code"],
+            "decimales": int(c["attributes"].get("currency_decimal_places", 2)),
+        }
+        tarjetas = [cuenta(c) for c in activas if c["attributes"].get("account_role") == "ccAsset"]
+        # de dónde sale el pago de una tarjeta: el resto de las cuentas de activos (ej. la cuenta de débito)
+        origenes = [cuenta(c) for c in activas if c["attributes"].get("account_role") != "ccAsset"]
         categorias = [
             {"id": c["id"], "nombre": c["attributes"]["name"]}
             for c in self._paginado("/categories")
@@ -97,6 +96,7 @@ class Firefly:
         ]
         return {
             "tarjetas": tarjetas,
+            "origenes": origenes,
             "categorias": categorias,
             "presupuestos": presupuestos,
             "destinos": destinos,
@@ -161,3 +161,22 @@ class Firefly:
                 "descripcion": t.get("description") or "", "cuenta_id": str(t.get("source_id") or ""),
             })
         return gastos
+
+    def listar_transferencias(self, desde: str, hasta: str) -> list[dict]:
+        """Transferencias entre dos fechas (AAAA-MM-DD). Las divididas (varias partes) se omiten."""
+        transferencias = []
+        for grupo in self._paginado("/transactions", type="transfer", start=desde, end=hasta):
+            partes = grupo.get("attributes", {}).get("transactions", [])
+            if len(partes) != 1:
+                continue
+            t = partes[0]
+            extranjero = t.get("foreign_amount")
+            transferencias.append({
+                "id": str(grupo["id"]), "fecha": str(t["date"])[:10], "monto": str(t["amount"]),
+                "moneda": t.get("currency_code") or "",
+                "monto_extranjero": str(extranjero) if extranjero else None,
+                "moneda_extranjera": t.get("foreign_currency_code") or None,
+                "origen_id": str(t.get("source_id") or ""), "origen_nombre": t.get("source_name") or "",
+                "destino_id": str(t.get("destination_id") or ""), "descripcion": t.get("description") or "",
+            })
+        return transferencias

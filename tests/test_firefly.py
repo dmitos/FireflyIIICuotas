@@ -66,3 +66,23 @@ def test_listar_gastos_lee_cuotas_y_omite_transacciones_divididas():
     gastos = cliente_json(200, cuerpo).listar_gastos("2026-11-01", "2036-11-01")
     assert gastos == [{"id": "9", "fecha": "2026-11-10", "monto": "50.000000",
                        "descripcion": "Temu - Cuota 1/2", "cuenta_id": "5"}]
+
+
+def test_lookups_separa_tarjetas_de_cuentas_de_origen():
+    def cuenta(id_, nombre, rol, moneda="UYU", activa=True):
+        return {"id": id_, "attributes": {"name": nombre, "account_role": rol, "currency_code": moneda,
+                                          "currency_decimal_places": 2, "active": activa}}
+
+    def handler(req: httpx.Request):
+        if req.url.path.endswith("/accounts") and req.url.params["type"] == "asset":
+            datos = [cuenta("1", "OCA", "ccAsset"), cuenta("2", "BROU", "defaultAsset"),
+                     cuenta("3", "Vieja", "defaultAsset", activa=False), cuenta("4", "OCA USD", "ccAsset", "USD")]
+        else:
+            datos = []
+        return httpx.Response(200, json={"data": datos, "meta": {"pagination": {"total_pages": 1}}})
+
+    ff = Firefly("http://ff:8080", "tok")
+    ff._http = httpx.Client(base_url="http://ff:8080/api/v1", transport=httpx.MockTransport(handler))
+    r = ff.lookups()
+    assert [(t["nombre"], t["moneda"]) for t in r["tarjetas"]] == [("OCA", "UYU"), ("OCA USD", "USD")]
+    assert [o["nombre"] for o in r["origenes"]] == ["BROU"]  # la cuenta inactiva no se ofrece
